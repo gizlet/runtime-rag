@@ -26,7 +26,7 @@ chroot "$sysroot" /usr/bin/env -i \
         cd /tmp/raylib/src
         cat > Makefile.rag <<'"'"'EOF'"'"'
 CC := gcc
-CFLAGS := -O2 -fPIC -fvisibility=hidden -std=gnu99 -DBUILD_LIBTYPE_SHARED \
+CFLAGS := -O2 -fPIC -fvisibility=hidden -std=gnu99 -D_GNU_SOURCE -DBUILD_LIBTYPE_SHARED \
     -DPLATFORM_DRM -DGRAPHICS_API_OPENGL_ES3 -DEGL_NO_X11 \
     -DSUPPORT_FILEFORMAT_JPG=1 -DRL_DEFAULT_BATCH_BUFFERS=24 \
     -DRL_DEFAULT_BATCH_BUFFER_ELEMENTS=4096 \

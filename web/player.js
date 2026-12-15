@@ -8,6 +8,22 @@ function bytesFromBase64(b64) {
   return out;
 }
 
+/** Deterministic 128-bit content hash + byte length so distinct ROMs on the same origin never share saves. */
+function hashRomId(bytes) {
+  let h1 = 0xcbf29ce484222325n;
+  let h2 = 0x84222325cbf29ce4n;
+  const p1 = 0x100000001b3n;
+  const p2 = 0x100000001c5n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = BigInt(bytes[i]);
+    h1 = ((h1 ^ b) * p1) & mask;
+    h2 = ((h2 ^ ((b + BigInt(i & 0xff)) & 0xffn)) * p2) & mask;
+  }
+  const lenHex = bytes.length.toString(16);
+  return `${h1.toString(16).padStart(16, "0")}${h2.toString(16).padStart(16, "0")}-${lenHex}`;
+}
+
 var Module = {
   canvas,
   arguments: ["run", "--save", "/save", "/rom/rom.bin"],
@@ -21,13 +37,20 @@ var Module = {
           return res.arrayBuffer();
         })
         .then((buf) => {
+          const romBytes = new Uint8Array(buf);
+          const romId = hashRomId(romBytes);
+          const saveKey = `io.gizlet.rag.save.v2.${romId}`;
+          globalThis.ragRomId = romId;
+          globalThis.ragSaveKey = saveKey;
+          canvas.dataset.romId = romId;
+
           const fs = Module.FS || FS;
           fs.mkdirTree("/rom");
-          fs.writeFile("/rom/rom.bin", new Uint8Array(buf));
+          fs.writeFile("/rom/rom.bin", romBytes);
           fs.mkdirTree("/save/saves");
           fs.mkdirTree("/save/states");
           try {
-            const raw = globalThis.gizletInput?.storage?.getItem("io.gizlet.rag.save.v1");
+            const raw = globalThis.gizletInput?.storage?.getItem(saveKey);
             if (raw) {
               const bundle = JSON.parse(raw);
               for (const [relPath, b64] of Object.entries(bundle)) {

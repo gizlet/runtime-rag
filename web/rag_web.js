@@ -27,7 +27,8 @@ addToLibrary({
   rag_web_flush_saves() {
     try {
       const storage = globalThis.gizletInput?.storage;
-      if (!storage) return;
+      const saveKey = globalThis.ragSaveKey;
+      if (!storage || !saveKey) return;
       const bundle = {};
       function collect(dir) {
         let entries;
@@ -54,7 +55,7 @@ addToLibrary({
         }
       }
       collect("/save");
-      storage.setItem("io.gizlet.rag.save.v1", JSON.stringify(bundle));
+      storage.setItem(saveKey, JSON.stringify(bundle));
     } catch (err) {
       console.warn("RAG: flush saves failed:", err?.message || err);
     }

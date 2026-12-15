@@ -44,7 +44,7 @@ stage = pathlib.Path(stage_s)
 lic = stage / "licenses"
 meta = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
-    text=True,
+    encoding="utf-8",
 ))
 def pkg_dir(name: str) -> pathlib.Path:
     return pathlib.Path(next(p["manifest_path"] for p in meta["packages"] if p["name"] == name)).parent

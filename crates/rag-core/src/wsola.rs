@@ -167,7 +167,10 @@ impl WsolaStretcher {
         let avail_frames = flat.len() / 2;
         let syn_hop = self.overlap; // 480 frames produced per WSOLA hop
         let ana_hop_f = syn_hop as f64 * clamped_speed as f64;
-        let needed_frames = self.win_frames + self.search_delta * 2 + 2;
+        // Require enough input for BOTH the WSOLA correlation window and the full analysis hop
+        // (including fractional carry) so fast-forward compression never truncates analysis advance.
+        let max_step = ana_hop_f.ceil() as usize + 1;
+        let needed_frames = (self.win_frames + self.search_delta * 2 + 2).max(max_step);
 
         let mut consumed_frames = 0usize;
         while avail_frames.saturating_sub(consumed_frames) >= needed_frames {
@@ -318,6 +321,32 @@ mod tests {
         assert!(
             (est_freq - freq).abs() < 25.0,
             "WSOLA shifted pitch too far: expected ~{freq} Hz, got {est_freq:.1} Hz"
+        );
+    }
+
+    #[test]
+    fn wsola_4x_compression_preserves_rate_with_small_chunks() {
+        // Simulate 120 Hz ticks feeding 1,600-frame chunks at 4× speed (192,000 input frames/sec -> 48,000 out).
+        let sr = 48_000.0f32;
+        let freq = 440.0f32;
+        let mut wsola = WsolaStretcher::new(48_000);
+        let mut out = Vec::new();
+        let chunk_frames = 1_600usize;
+        let mut phase = 0usize;
+        for _ in 0..120 {
+            let mut chunk = Vec::with_capacity(chunk_frames * 2);
+            for _ in 0..chunk_frames {
+                let v = ((2.0 * std::f32::consts::PI * freq * phase as f32 / sr).sin() * 14000.0) as i16;
+                chunk.push(v);
+                chunk.push(v);
+                phase += 1;
+            }
+            wsola.process(&chunk, 4.0, &mut out);
+        }
+        let out_frames = out.len() / 2;
+        assert!(
+            (46_500..=48_500).contains(&out_frames),
+            "4x compression with 1600-frame chunks must produce ~48000 frames/sec, got {out_frames}"
         );
     }
 }

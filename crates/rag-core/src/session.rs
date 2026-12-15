@@ -165,6 +165,22 @@ fn finish_manual_load_transition(
     *mode = PlayMode::Live;
 }
 
+/// Terminate active Highlight Replay when the player explicitly takes over live play at a
+/// historical point, discarding the pre-replay live guard and abandoning future rewind snapshots.
+fn finish_takeover_replay_transition(
+    mode: &mut PlayMode,
+    replay_play: &mut Option<ReplayPlayback>,
+    replay_guard: &mut LiveSnapshotGuard,
+    rewind: &mut RewindBuffer,
+    replay_rec: &mut ReplayRecorder,
+) {
+    *replay_play = None;
+    replay_guard.clear();
+    rewind.clear();
+    replay_rec.clear();
+    *mode = PlayMode::Live;
+}
+
 impl EmulatorSession {
     #[cfg(not(target_os = "emscripten"))]
     pub fn open_dynamic(
@@ -566,10 +582,13 @@ impl EmulatorSession {
 
     /// Take over live control mid-replay (press A during highlight replay)!
     pub fn takeover_replay(&mut self) {
-        self.replay_play = None;
-        self.replay_guard.clear();
-        self.replay_rec.clear();
-        self.mode = PlayMode::Live;
+        finish_takeover_replay_transition(
+            &mut self.mode,
+            &mut self.replay_play,
+            &mut self.replay_guard,
+            &mut self.rewind,
+            &mut self.replay_rec,
+        );
         self.pacer.reset();
         self.wsola.reset();
     }
@@ -855,5 +874,41 @@ mod tests {
         finish_manual_load_transition(&mut mode, &mut replay_play, &mut replay_guard, &mut scrub_guard);
         assert_eq!(mode, PlayMode::Live);
         assert!(!scrub_guard.is_active(), "rewind guard must be cleared after manual load");
+    }
+
+    #[test]
+    fn replay_takeover_discards_future_rewind_history() {
+        let vf = VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![77; 16],
+            frame_seq: 42,
+        };
+        let mut mode = PlayMode::Replay;
+        let mut replay_play = Some(ReplayPlayback {
+            keyframe_raw: vec![1, 2, 3, 4],
+            inputs: vec![0x01; 60],
+            cursor: 15,
+            speed: 0.5,
+        });
+        let mut replay_guard = LiveSnapshotGuard::capture(Some(vec![9, 9, 9]), Some(vec![5]), &vf);
+        let mut rewind = RewindBuffer::new(256 * 1024);
+        let mut replay_rec = ReplayRecorder::default();
+        let frame_rgba = vec![0u8; 16 * 16 * 4];
+        rewind.push_snapshot(300, &[1u8; 64], &frame_rgba, 16, 16);
+        rewind.push_snapshot(330, &[2u8; 64], &frame_rgba, 16, 16);
+        assert_eq!(rewind.len(), 2);
+
+        finish_takeover_replay_transition(
+            &mut mode,
+            &mut replay_play,
+            &mut replay_guard,
+            &mut rewind,
+            &mut replay_rec,
+        );
+        assert_eq!(mode, PlayMode::Live);
+        assert!(replay_play.is_none());
+        assert!(!replay_guard.is_active());
+        assert!(rewind.is_empty(), "abandoned future rewind snapshots must be cleared on takeover");
     }
 }

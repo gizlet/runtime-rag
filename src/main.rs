@@ -787,7 +787,11 @@ impl RagApp {
     }
 
     fn frame(&mut self) -> bool {
-        if STOP_SIGNAL.load(Ordering::SeqCst) || self.want_quit || unsafe { ffi::WindowShouldClose() } {
+        #[cfg(target_os = "emscripten")]
+        let window_closing = false;
+        #[cfg(not(target_os = "emscripten"))]
+        let window_closing = unsafe { ffi::WindowShouldClose() };
+        if STOP_SIGNAL.load(Ordering::SeqCst) || self.want_quit || window_closing {
             return false;
         }
 

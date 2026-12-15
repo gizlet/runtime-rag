@@ -54,7 +54,6 @@ EOF
     cargo rustc --release --locked --target "$target" --bin rag --features "$feat" -- \
         -C link-arg=--js-library -C "link-arg=$project/web/rag_web.js" \
         -C link-arg=--js-library -C "link-arg=$device_input/web/src/emscripten.js" \
-        -C link-arg=-sASYNCIFY -C link-arg=-sASYNCIFY_STACK_SIZE=131072 \
         -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
         -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
         -C "link-arg=-sEXPORTED_FUNCTIONS=_main,_rag_web_checkpoint" \
