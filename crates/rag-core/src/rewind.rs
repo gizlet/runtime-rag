@@ -21,6 +21,8 @@ const KEYFRAME_STRIDE: usize = 8;
 
 #[derive(Clone, Debug)]
 struct RewindEntry {
+    /// Monotonically increasing unique snapshot identity (never reused across evictions/clears).
+    id: u64,
     /// Emulated frame index at capture time.
     frame_index: u64,
     /// True if `compressed` decompresses straight to the raw state; false if XOR delta from previous entry.
@@ -42,6 +44,7 @@ impl RewindEntry {
 /// Summary of one rewind slot for UI timeline rendering.
 #[derive(Clone, Debug)]
 pub struct RewindThumb {
+    pub id: u64,
     pub index: usize,
     pub frame_index: u64,
     pub seconds_ago: f32,
@@ -56,6 +59,7 @@ pub struct RewindBuffer {
     since_keyframe: usize,
     frame_countdown: u32,
     latest_frame: u64,
+    next_id: u64,
 }
 
 impl Default for RewindBuffer {
@@ -75,6 +79,7 @@ impl RewindBuffer {
             since_keyframe: 0,
             frame_countdown: 0,
             latest_frame: 0,
+            next_id: 1,
         }
     }
 
@@ -100,6 +105,16 @@ impl RewindBuffer {
 
     pub fn max_bytes(&self) -> usize {
         self.max_bytes
+    }
+
+    /// Returns true if the next call to `should_capture` will trigger a snapshot capture.
+    pub fn will_capture_next(&self) -> bool {
+        self.frame_countdown == 0
+    }
+
+    /// Stable unique identity of the snapshot currently at `index`, never reused after eviction.
+    pub fn entry_id(&self, index: usize) -> Option<u64> {
+        self.entries.get(index).map(|e| e.id)
     }
 
     /// Returns true when `CAPTURE_INTERVAL_FRAMES` frames have elapsed and a snapshot should be pushed.
@@ -154,7 +169,10 @@ impl RewindBuffer {
 
         let thumb_rgb565 = downscale_rgba_to_rgb565(frame_rgba, frame_w, frame_h);
 
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
         let entry = RewindEntry {
+            id,
             frame_index,
             is_keyframe: force_keyframe,
             raw_len: raw_state.len(),
@@ -283,6 +301,7 @@ impl RewindBuffer {
             .iter()
             .enumerate()
             .map(|(index, e)| RewindThumb {
+                id: e.id,
                 index,
                 frame_index: e.frame_index,
                 seconds_ago: self.latest_frame.saturating_sub(e.frame_index) as f32 / fps.max(1.0),
@@ -334,6 +353,8 @@ mod tests {
             assert!(rb.used_bytes() <= rb.max_bytes(), "exceeded memory cap at step {i}");
         }
         assert!(rb.len() >= 8);
+        // After eviction, index 0 must hold a strictly newer monotonic snapshot ID (never 1).
+        assert!(rb.entry_id(0).unwrap() > 1, "snapshot IDs must advance across eviction");
         // Verify every surviving entry reconstructs byte-for-byte identically!
         for idx in 0..rb.len() {
             let fi = rb.entries[idx].frame_index;

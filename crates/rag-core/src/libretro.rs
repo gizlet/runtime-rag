@@ -227,7 +227,8 @@ struct CallbackState {
     input_bits: [u16; 2],
     layers: LayerFrame,
     layers_requested: bool,
-    suppress_av: bool,
+    suppress_video: bool,
+    suppress_audio: bool,
     rumble: RumbleState,
     av_info: RetroSystemAvInfo,
     av_changed: bool,
@@ -247,7 +248,8 @@ impl Default for CallbackState {
             input_bits: [0; 2],
             layers: LayerFrame::default(),
             layers_requested: false,
-            suppress_av: false,
+            suppress_video: false,
+            suppress_audio: false,
             rumble: RumbleState::default(),
             av_info: RetroSystemAvInfo::default(),
             av_changed: false,
@@ -271,7 +273,7 @@ unsafe extern "C" fn on_gizlet_layers(
 ) {
     CB_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
-        if st.suppress_av {
+        if st.suppress_video {
             return;
         }
         st.layers.frame_seq = st.layers.frame_seq.wrapping_add(1);
@@ -335,7 +337,7 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 if !data.is_null() {
                     let out = data as *mut Option<GizletLayerFrameCb>;
                     unsafe {
-                        *out = if st.layers_requested && !st.suppress_av {
+                        *out = if st.layers_requested && !st.suppress_video {
                             Some(on_gizlet_layers)
                         } else {
                             None
@@ -439,8 +441,9 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             }
             RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
                 if !data.is_null() {
-                    // Bit 0 = video, Bit 1 = audio. When suppressed (Run-Ahead / fast-forward), skip AV.
-                    let mask: c_int = if st.suppress_av { 0 } else { 3 };
+                    // Bit 0 = video, Bit 1 = audio.
+                    let mask: c_int =
+                        (if !st.suppress_video { 1 } else { 0 }) | (if !st.suppress_audio { 2 } else { 0 });
                     unsafe { *(data as *mut c_int) = mask };
                 }
                 true
@@ -472,7 +475,7 @@ unsafe extern "C" fn on_video_refresh(
     }
     CB_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
-        if st.suppress_av {
+        if st.suppress_video {
             return;
         }
         let w = width as usize;
@@ -541,11 +544,13 @@ unsafe extern "C" fn on_video_refresh(
 unsafe extern "C" fn on_audio_sample(left: i16, right: i16) {
     CB_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
-        if st.suppress_av {
+        if st.suppress_audio {
             return;
         }
-        st.audio.push(left);
-        st.audio.push(right);
+        if st.audio.len() < 192_000 {
+            st.audio.push(left);
+            st.audio.push(right);
+        }
     });
 }
 
@@ -555,7 +560,7 @@ unsafe extern "C" fn on_audio_sample_batch(data: *const i16, frames: usize) -> u
     }
     CB_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
-        if !st.suppress_av {
+        if !st.suppress_audio && st.audio.len() < 192_000 {
             let samples = unsafe { std::slice::from_raw_parts(data, frames * 2) };
             st.audio.extend_from_slice(samples);
         }
@@ -881,27 +886,32 @@ impl LibretroCore {
     }
 
     /// Run one emulated frame with joypad bitmask `p1_bits` (standard libretro JOYPAD bit order).
-    /// When `suppress_av` is true (Run-Ahead speculation / fast-forward skip), audio and video
-    /// callbacks are muted.
-    pub fn run_frame(&mut self, p1_bits: u16, suppress_av: bool) {
+    /// Video and audio callbacks can be suppressed independently (e.g. fast-forward skips
+    /// intermediate video copies while still collecting every frame's audio for WSOLA).
+    pub fn run_frame(&mut self, p1_bits: u16, suppress_video: bool, suppress_audio: bool) {
         CB_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
             st.input_bits[0] = p1_bits;
-            st.suppress_av = suppress_av;
-            if !suppress_av {
-                st.audio.clear();
-            }
+            st.suppress_video = suppress_video;
+            st.suppress_audio = suppress_audio;
         });
         unsafe {
             (self.fns.run)();
         }
         CB_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
-            st.suppress_av = false;
+            st.suppress_video = false;
+            st.suppress_audio = false;
             if st.av_changed {
                 self.av_info = st.av_info;
                 st.av_changed = false;
             }
+        });
+    }
+
+    pub fn clear_audio(&self) {
+        CB_STATE.with(|cell| {
+            cell.borrow_mut().audio.clear();
         });
     }
 

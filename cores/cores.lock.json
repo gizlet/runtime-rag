@@ -8,7 +8,7 @@
       "license": "GPL-2.0-or-later",
       "filename": "nestopia-d071ee07.tar.gz",
       "urls": [
-        "https://github.com/0ldsk00l/nestopia/archive/d071ee07c39b5501bb7de5122beae05e11649fc6.tar.gz"
+        "https://github.com/libretro/nestopia/archive/d071ee07c39b5501bb7de5122beae05e11649fc6.tar.gz"
       ],
       "sha256": "d299095af1da260e3b57d0319a7313af4f8badbd701e91e9cce5774ea421f6b4",
       "patch": "cores/patches/nestopia-gizlet-layers.patch"

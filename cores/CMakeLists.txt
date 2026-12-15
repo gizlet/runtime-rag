@@ -52,7 +52,7 @@ if(NESTOPIA_SRC_DIR AND EXISTS "${NESTOPIA_SRC_DIR}/libretro/libretro.cpp")
         __LIBRETRO__
         NST_NO_ZLIB
         NDEBUG
-        GIT_VERSION=" rag"
+        GIT_VERSION="-rag"
     )
     if(RAG_CORE_STATIC)
         target_compile_definitions(nestopia_libretro PRIVATE STATIC_LINKING)
@@ -151,7 +151,7 @@ if(GAMBATTE_SRC_DIR AND EXISTS "${GAMBATTE_SRC_DIR}/libgambatte/libretro/libretr
         CC_RESAMPLER_NO_HIGHPASS
         VIDEO_RGB565
         NDEBUG
-        GIT_VERSION=" rag"
+        GIT_VERSION="-rag"
     )
     if(RAG_CORE_STATIC)
         target_compile_definitions(gambatte_libretro PRIVATE STATIC_LINKING)

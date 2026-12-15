@@ -55,7 +55,7 @@ EOF
         -C link-arg=-sASYNCIFY -C link-arg=-sASYNCIFY_STACK_SIZE=131072 \
         -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
         -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
-        -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString" \
+        -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,addRunDependency,removeRunDependency" \
         "${cxx_args[@]}"
 
     cp "target/$target/release/rag.js" "target/$target/release/rag.wasm" "$out/"

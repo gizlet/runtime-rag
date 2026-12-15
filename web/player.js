@@ -21,10 +21,11 @@ var Module = {
           return res.arrayBuffer();
         })
         .then((buf) => {
-          FS.mkdirTree("/rom");
-          FS.writeFile("/rom/rom.bin", new Uint8Array(buf));
-          FS.mkdirTree("/save/saves");
-          FS.mkdirTree("/save/states");
+          const fs = Module.FS || FS;
+          fs.mkdirTree("/rom");
+          fs.writeFile("/rom/rom.bin", new Uint8Array(buf));
+          fs.mkdirTree("/save/saves");
+          fs.mkdirTree("/save/states");
           try {
             const raw = globalThis.gizletInput?.storage?.getItem("io.gizlet.rag.save.v1");
             if (raw) {
@@ -32,8 +33,8 @@ var Module = {
               for (const [relPath, b64] of Object.entries(bundle)) {
                 if (!relPath.startsWith("/save/") || relPath.includes("..")) continue;
                 const dir = relPath.slice(0, relPath.lastIndexOf("/"));
-                FS.mkdirTree(dir);
-                FS.writeFile(relPath, bytesFromBase64(b64));
+                fs.mkdirTree(dir);
+                fs.writeFile(relPath, bytesFromBase64(b64));
               }
             }
           } catch (err) {

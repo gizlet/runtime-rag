@@ -12,6 +12,45 @@ use raylib_sys as ffi;
 use std::ffi::c_void;
 
 const MAX_LAYERS: usize = 6;
+pub const MAX_HD2D_DRAW_CALLS: usize = 8;
+
+/// Plan which layer slices emit a cast-shadow pass while strictly keeping total HD-2D
+/// draw calls (`active_layers + active_shadows`) at or below `MAX_HD2D_DRAW_CALLS` (8).
+pub fn plan_hd2d_shadows(slices: &[rag_core::LayerSlice], depth_mul: f32) -> [bool; MAX_LAYERS] {
+    let mut emit_shadow = [false; MAX_LAYERS];
+    let count = slices.len().min(MAX_LAYERS);
+    if depth_mul <= 0.05 || count >= MAX_HD2D_DRAW_CALLS {
+        return emit_shadow;
+    }
+    let mut shadow_budget = MAX_HD2D_DRAW_CALLS - count;
+    // Favor the most visually prominent shadow casters first when all 6 slices are active.
+    let priority_order = [
+        LayerKind::SprFront,
+        LayerKind::BgNear,
+        LayerKind::BgMid,
+        LayerKind::SprBack,
+        LayerKind::BgFar,
+    ];
+    for target_kind in priority_order {
+        if shadow_budget == 0 {
+            break;
+        }
+        for (i, slice) in slices.iter().take(count).enumerate().rev() {
+            if shadow_budget == 0 {
+                break;
+            }
+            if !emit_shadow[i]
+                && slice.cast_shadow
+                && slice.kind != LayerKind::Hud
+                && slice.kind == target_kind
+            {
+                emit_shadow[i] = true;
+                shadow_budget -= 1;
+            }
+        }
+    }
+    emit_shadow
+}
 
 struct TexSlot {
     tex: ffi::Texture2D,
@@ -333,6 +372,19 @@ impl StageRenderer {
             ffi::BeginShaderMode(sh);
         }
 
+        let active_count = layers
+            .slices
+            .iter()
+            .take(MAX_LAYERS)
+            .enumerate()
+            .filter(|(i, _)| self.layer_slots[*i].tex.id != 0)
+            .count();
+        let planned_shadows = plan_hd2d_shadows(
+            &layers.slices[..layers.slices.len().min(MAX_LAYERS)],
+            depth_mul,
+        );
+        let mut remaining_shadows = MAX_HD2D_DRAW_CALLS.saturating_sub(active_count);
+
         let mut draws = 0u32;
         for (i, slice) in layers.slices.iter().take(MAX_LAYERS).enumerate() {
             let slot = &self.layer_slots[i];
@@ -352,8 +404,8 @@ impl StageRenderer {
                 set_vec2(sh, self.shaders.hd2d_src_size, src_sz);
                 set_f32(sh, self.shaders.hd2d_depth, z);
 
-                // Pass A: Soft cast shadow onto lower layers (only if cast_shadow & depth > 0).
-                if slice.cast_shadow && slice.kind != LayerKind::Hud && depth_mul > 0.05 {
+                // Pass A: Soft cast shadow onto lower layers within the 8-draw-call budget.
+                if planned_shadows[i] && remaining_shadows > 0 {
                     let spread = (0.010 + z.max(0.0) * 0.016).min(0.028);
                     let shadow_uv = [
                         self.light_dir.0 * spread,
@@ -364,6 +416,7 @@ impl StageRenderer {
                     ffi::DrawTexturePro(slot.tex, src, dst, origin, 0.0, white);
                     ffi::rlDrawRenderBatchActive();
                     draws += 1;
+                    remaining_shadows -= 1;
                 }
 
                 // Pass B: The layer itself.
@@ -378,6 +431,7 @@ impl StageRenderer {
                 draws += 1;
             }
         }
+        debug_assert!(draws as usize <= MAX_HD2D_DRAW_CALLS);
 
         unsafe {
             ffi::EndShaderMode();
@@ -433,5 +487,43 @@ impl Drop for StageRenderer {
         for s in &mut self.layer_slots {
             s.unload();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rag_core::LayerSlice;
+
+    fn mk_slice(kind: LayerKind, cast_shadow: bool) -> LayerSlice {
+        LayerSlice {
+            kind,
+            width: 16,
+            height: 16,
+            depth_hint: 0.2,
+            cast_shadow,
+            rgba: vec![255; 16 * 16 * 4],
+        }
+    }
+
+    #[test]
+    fn six_layer_hd2d_stays_within_eight_draw_calls() {
+        let slices = vec![
+            mk_slice(LayerKind::BgFar, false),
+            mk_slice(LayerKind::SprBack, false),
+            mk_slice(LayerKind::BgMid, true),
+            mk_slice(LayerKind::BgNear, true),
+            mk_slice(LayerKind::SprFront, true),
+            mk_slice(LayerKind::Hud, false),
+        ];
+        let shadows = plan_hd2d_shadows(&slices, 1.0);
+        let shadow_count = shadows.iter().filter(|&&b| b).count();
+        let total_draws = slices.len() + shadow_count;
+        assert!(total_draws <= MAX_HD2D_DRAW_CALLS, "expected <= 8 draws, got {total_draws}");
+        assert_eq!(shadow_count, 2);
+        // SprFront and BgNear keep their shadows; BgMid yields to stay within 8 draw calls.
+        assert!(shadows[4], "SprFront should retain cast shadow");
+        assert!(shadows[3], "BgNear should retain cast shadow");
+        assert!(!shadows[2], "BgMid shadow must be budgeted away in 6-layer scenes");
     }
 }

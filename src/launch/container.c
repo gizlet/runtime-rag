@@ -504,18 +504,23 @@ static int wait_status_to_code(int status) {
     return 1;
 }
 
-static void drop_child_caps(bool userns_mode) {
-    (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (!userns_mode) return;
-
+static bool drop_child_caps(void) {
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        return false;
+    }
     (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
     for (int cap = 0; cap < 64; cap++) {
-        (void)prctl(PR_CAPBSET_DROP, cap, 0, 0, 0);
+        if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 && errno == EINVAL) {
+            break;
+        }
     }
     struct __user_cap_header_struct hdr = {.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
     struct __user_cap_data_struct data[2];
     memset(data, 0, sizeof(data));
-    (void)syscall(SYS_capset, &hdr, data);
+    if (syscall(SYS_capset, &hdr, data) != 0) {
+        return false;
+    }
+    return true;
 }
 
 static bool find_runner_sqfs(char out[PATH_MAX]) {
@@ -812,7 +817,9 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         signal_monitor_close(ctx->signals);
         (void)setpgid(0, 0);
         (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
-        drop_child_caps(ctx->userns_mode);
+        if (!drop_child_caps()) {
+            _exit(127);
+        }
         if (chdir(CONTAINER_SAVE_DIR) != 0) _exit(127);
 
         char content_entry[PATH_MAX];

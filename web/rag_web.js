@@ -6,6 +6,7 @@ addToLibrary({
     const size = axis === 0 ? canvas.clientWidth : canvas.clientHeight;
     return Math.max(1, Math.round(size * (globalThis.devicePixelRatio || 1)));
   },
+  rag_web_notify_ready__deps: ["$UTF8ToString"],
   rag_web_notify_ready(corePtr, modePtr) {
     try {
       const core = UTF8ToString(corePtr);

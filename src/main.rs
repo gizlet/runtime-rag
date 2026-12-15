@@ -495,12 +495,13 @@ fn run_headless(opts: &CliOpts) -> Result<(), String> {
     log_lines.push(header);
 
     let speed = if opts.bullet_time { session.config.bullet_speed } else { 1.0 };
+    let frame_dt = 1.0 / f64::from(session.fps());
     for f in 0..limit {
         if STOP_SIGNAL.load(Ordering::SeqCst) {
             break;
         }
         let bits = scripted_bits_at(&opts.script, f);
-        session.step_display_tick(bits, speed);
+        session.step_display_tick(frame_dt, bits, speed);
     }
 
     let summary = format!(
@@ -654,6 +655,7 @@ struct RagApp {
     captured: bool,
     tick_index: u64,
     start_time: f64,
+    last_tick_time: f64,
     #[cfg(not(target_os = "emscripten"))]
     batch: Option<Box<ffi::rlRenderBatch>>,
 }
@@ -776,6 +778,7 @@ impl RagApp {
             captured: false,
             tick_index: 0,
             start_time,
+            last_tick_time: 0.0,
             #[cfg(not(target_os = "emscripten"))]
             batch,
         })
@@ -796,11 +799,15 @@ impl RagApp {
         }
 
         let now = unsafe { ffi::GetTime() } - self.start_time;
-        let dt = if self.opts.capture_path.is_some() || self.opts.hidden {
-            1.0 / 60.0
+        let core_dt = 1.0 / f64::from(self.session.fps());
+        let step_dt = if self.opts.capture_path.is_some() || self.opts.hidden || self.tick_index == 0
+        {
+            core_dt
         } else {
-            unsafe { ffi::GetFrameTime() }.clamp(0.001, 0.05)
+            (now - self.last_tick_time).clamp(0.0, 0.1)
         };
+        self.last_tick_time = now;
+        let dt = step_dt.clamp(0.001, 0.05) as f32;
 
         // Trigger scripted UI overlay / rewind at requested frame for automated visual tests.
         if self.opts.open_overlay_at == Some(self.tick_index) {
@@ -913,7 +920,7 @@ impl RagApp {
                     }
                     let bits = self.controls.to_libretro_bits()
                         | scripted_bits_at(&self.opts.script, self.tick_index);
-                    self.session.step_display_tick(bits, active_speed);
+                    self.session.step_display_tick(step_dt, bits, active_speed);
                     if let Some((strong, weak)) = self.session.core.take_rumble() {
                         self.controls.rumble(strong, weak, 120);
                     }
@@ -953,7 +960,7 @@ impl RagApp {
                 }
                 if self.session.mode == PlayMode::Replay && sys_focused {
                     active_speed = self.session.replay_play.as_ref().map_or(1.0, |p| p.speed);
-                    self.session.step_display_tick(0, active_speed);
+                    self.session.step_display_tick(step_dt, 0, active_speed);
                 }
             }
             PlayMode::Paused => {}

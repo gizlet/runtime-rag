@@ -54,11 +54,14 @@ case ${1:-} in
             //runtime:cores //runtime:launcher //runtime:runtime
         ;;
     test)
-        for script in scripts/dev.sh scripts/ci.sh scripts/ci-desktop.sh scripts/ci-web.sh \
+        for script in scripts/dev.sh scripts/ci.sh \
             scripts/pack-web-rom.sh scripts/zig-cc \
             runtime/build_sysroot.sh runtime/build_launcher.sh runtime/build_cores.sh runtime/build_runtime.sh \
             tests/smoke.sh tests/host_smoke.sh; do
             sh -n "$script"
+        done
+        for script in scripts/ci-desktop.sh scripts/ci-web.sh; do
+            bash -n "$script"
         done
         cargo test --workspace --locked
         build_rag_arm64

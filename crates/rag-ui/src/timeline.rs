@@ -15,21 +15,25 @@ const STRIP_SLOTS: usize = 7;
 
 struct ThumbTex {
     tex: ffi::Texture2D,
-    loaded_frame: Option<u64>,
+    loaded_id: Option<u64>,
 }
 
 impl Default for ThumbTex {
     fn default() -> Self {
         Self {
             tex: ffi::Texture2D { id: 0, width: 0, height: 0, mipmaps: 0, format: 0 },
-            loaded_frame: None,
+            loaded_id: None,
         }
     }
 }
 
 impl ThumbTex {
-    fn upload(&mut self, frame_id: u64, rgba: &[u8], point_filter: bool) {
-        if self.loaded_frame == Some(frame_id) && self.tex.id != 0 {
+    fn is_loaded(&self, snapshot_id: u64) -> bool {
+        self.loaded_id == Some(snapshot_id) && self.tex.id != 0
+    }
+
+    fn upload(&mut self, snapshot_id: u64, rgba: &[u8], point_filter: bool) {
+        if self.is_loaded(snapshot_id) {
             return;
         }
         unsafe {
@@ -52,7 +56,7 @@ impl ThumbTex {
                 ffi::UpdateTexture(self.tex, rgba.as_ptr() as *const c_void);
             }
         }
-        self.loaded_frame = Some(frame_id);
+        self.loaded_id = Some(snapshot_id);
     }
 
     fn unload(&mut self) {
@@ -62,7 +66,7 @@ impl ThumbTex {
             }
         }
         self.tex.id = 0;
-        self.loaded_frame = None;
+        self.loaded_id = None;
     }
 }
 
@@ -103,8 +107,11 @@ impl HudTimeline {
         }
         let n = rewind.len();
         let cur = cursor.min(n - 1);
-        if rewind.thumbnail_rgba(cur, &mut self.rgba_scratch) {
-            self.preview.upload(cur as u64 + 1_000_000, &self.rgba_scratch, true);
+        if let Some(cur_id) = rewind.entry_id(cur) {
+            if !self.preview.is_loaded(cur_id) && rewind.thumbnail_rgba(cur, &mut self.rgba_scratch)
+            {
+                self.preview.upload(cur_id, &self.rgba_scratch, true);
+            }
         }
         let window_start = if n <= STRIP_SLOTS {
             0
@@ -113,8 +120,12 @@ impl HudTimeline {
         };
         for slot in 0..STRIP_SLOTS {
             let idx = window_start + slot;
-            if idx < n && rewind.thumbnail_rgba(idx, &mut self.rgba_scratch) {
-                self.strip[slot].upload(idx as u64 + 1, &self.rgba_scratch, false);
+            if let Some(id) = rewind.entry_id(idx) {
+                if !self.strip[slot].is_loaded(id)
+                    && rewind.thumbnail_rgba(idx, &mut self.rgba_scratch)
+                {
+                    self.strip[slot].upload(id, &self.rgba_scratch, false);
+                }
             }
         }
     }

@@ -19,6 +19,58 @@ pub enum PlayMode {
     Replay,
 }
 
+/// Elapsed-time frame pacer decoupling emulated core FPS (50 Hz PAL, 59.73 Hz GB/GBA,
+/// 60.1 Hz NES) and speed multipliers from host display refresh rate (60/120/144 Hz).
+#[derive(Clone, Debug, Default)]
+pub struct FramePacer {
+    accum: f64,
+}
+
+impl FramePacer {
+    pub fn new() -> Self {
+        Self { accum: 0.0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.accum = 0.0;
+    }
+
+    pub fn advance(&mut self, dt_secs: f64, core_fps: f64, speed: f64) -> u32 {
+        let dt = if dt_secs.is_finite() { dt_secs.clamp(0.0, 0.1) } else { 0.0 };
+        let fps = if core_fps.is_finite() && (20.0..=120.0).contains(&core_fps) {
+            core_fps
+        } else {
+            60.0
+        };
+        let spd = if speed.is_finite() { speed.clamp(0.25, 4.0) } else { 1.0 };
+        self.accum += dt * fps * spd;
+        let max_steps = ((spd.ceil() as u32) * 4).max(4);
+        let steps = ((self.accum + 1e-9).floor() as u32).min(max_steps);
+        self.accum = (self.accum - steps as f64).max(0.0);
+        if self.accum > max_steps as f64 {
+            self.accum = 0.0;
+        }
+        steps
+    }
+}
+
+/// Resample accumulated core stereo PCM to 48 kHz and apply WSOLA time-scaling at `speed`.
+pub fn process_audio_stream(
+    resampler: &mut StereoResampler,
+    wsola: &mut WsolaStretcher,
+    raw: &[i16],
+    speed: f32,
+    resampled_scratch: &mut Vec<i16>,
+    out: &mut Vec<i16>,
+) {
+    if raw.is_empty() {
+        return;
+    }
+    resampled_scratch.clear();
+    resampler.process(raw, resampled_scratch);
+    wsola.process(resampled_scratch, speed, out);
+}
+
 pub struct EmulatorSession {
     pub core_id: CoreId,
     pub rom: LoadedRom,
@@ -42,7 +94,7 @@ pub struct EmulatorSession {
     pub session_start_unix: u64,
     /// Active speed multiplier (`0.25..=4.0`). `1.0` = normal, `< 1.0` = Bullet Time, `> 1.0` = Fast Forward.
     pub active_speed: f32,
-    speed_accum: f32,
+    pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
     /// Temporary state saved before entering RewindScrub so B cancels back to exact present.
@@ -157,7 +209,7 @@ impl EmulatorSession {
             frame_count: 0,
             session_start_unix: now_unix(),
             active_speed: 1.0,
-            speed_accum: 0.0,
+            pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
             scrub_saved_state: None,
@@ -202,9 +254,9 @@ impl EmulatorSession {
         }
     }
 
-    /// Step the emulator for one display tick (60 Hz) given Player 1 libretro joypad bits.
+    /// Step the emulator for one host render tick covering `dt_secs` elapsed seconds.
     /// Produces updated `self.video`, `self.layers`, and 48 kHz stereo PCM in `self.audio_out`.
-    pub fn step_display_tick(&mut self, joypad_bits: u16, speed: f32) {
+    pub fn step_display_tick(&mut self, dt_secs: f64, joypad_bits: u16, speed: f32) {
         self.audio_out.clear();
         self.active_speed = speed.clamp(0.25, 4.0);
         self.core.set_layers_enabled(self.config.display_mode.is_hd2d());
@@ -212,32 +264,39 @@ impl EmulatorSession {
         match self.mode {
             PlayMode::Paused | PlayMode::RewindScrub => return,
             PlayMode::Replay => {
-                self.step_replay_tick();
+                self.step_replay_tick(dt_secs);
                 return;
             }
             PlayMode::Live => {}
         }
 
-        // Accumulate fractional frames for Bullet Time (< 1.0×) or Fast Forward (> 1.0×).
-        self.speed_accum += self.active_speed;
-        let steps = self.speed_accum.floor() as u32;
-        self.speed_accum -= steps as f32;
+        // Schedule emulated frames from wall elapsed time × core FPS × speed multiplier,
+        // independently of display refresh rate (60/120/144 Hz) and PAL/NTSC timing.
+        let steps = self
+            .pacer
+            .advance(dt_secs, f64::from(self.fps()), f64::from(self.active_speed));
 
-        for s in 0..steps {
-            let is_last = s + 1 == steps;
-            let suppress_av = !is_last && steps > 1;
-            self.step_live_frame(joypad_bits, suppress_av);
+        if steps > 0 {
+            self.core.clear_audio();
+            for s in 0..steps {
+                let is_last = s + 1 == steps;
+                let will_capture = self.config.rewind_enabled && self.rewind.will_capture_next();
+                let suppress_video = !is_last && !will_capture;
+                let allow_run_ahead = steps == 1 && is_last;
+                self.step_live_frame(joypad_bits, suppress_video, allow_run_ahead);
+            }
+            self.collect_av(self.active_speed);
         }
 
-        // Flush SRAM periodically (~every 5s) when changed.
-        self.sram_dirty_frames += 1;
+        // Flush SRAM periodically (~every 5s of emulated frames) when changed.
+        self.sram_dirty_frames += steps;
         if self.sram_dirty_frames >= 300 {
             self.sram_dirty_frames = 0;
             self.flush_sram_if_changed();
         }
     }
 
-    fn step_live_frame(&mut self, joypad_bits: u16, suppress_av: bool) {
+    fn step_live_frame(&mut self, joypad_bits: u16, suppress_video: bool, allow_run_ahead: bool) {
         // Record replay keyframe + input stream before running the frame.
         if self.replay_rec.needs_keyframe() {
             if let Some(state) = self.core.serialize() {
@@ -246,35 +305,35 @@ impl EmulatorSession {
         }
         self.replay_rec.push_input(joypad_bits);
 
-        // 1-frame Run-Ahead (NES / GB / GBC when live at 1.0× speed and not skipping render).
+        // 1-frame Run-Ahead (NES / GB / GBC when live at 1.0× speed and running a single step).
         let use_run_ahead = self.config.run_ahead
-            && !suppress_av
+            && allow_run_ahead
+            && !suppress_video
             && (self.active_speed - 1.0).abs() < 0.05
             && matches!(self.core_id, CoreId::Nestopia | CoreId::Gambatte);
 
         if use_run_ahead {
-            // Frame N (canonical state)
-            self.core.run_frame(joypad_bits, true);
+            // Frame N (canonical state — suppress both video & audio so N+1 supplies A/V)
+            self.core.run_frame(joypad_bits, true, true);
             if let Some(canonical) = self.core.serialize() {
                 // Speculative Frame N+1 for display/audio (1 frame lower latency!)
-                self.core.run_frame(joypad_bits, false);
-                self.collect_av(self.active_speed);
+                self.core.run_frame(joypad_bits, false, false);
                 // Restore canonical Frame N so next tick advances cleanly without drift.
                 let _ = self.core.unserialize(&canonical);
-            } else {
-                self.collect_av(self.active_speed);
             }
         } else {
-            self.core.run_frame(joypad_bits, suppress_av);
-            if !suppress_av {
-                self.collect_av(self.active_speed);
-            }
+            // Never suppress audio during fast-forward: collect every frame's audio and let
+            // WSOLA time-compress the complete stream once per display tick.
+            self.core.run_frame(joypad_bits, suppress_video, false);
         }
 
         self.frame_count += 1;
 
         // Capture visual rewind snapshot every 0.5s (30 frames).
         if self.config.rewind_enabled && self.rewind.should_capture(self.frame_count) {
+            if !suppress_video {
+                self.core.copy_video_frame(&mut self.video);
+            }
             if let Some(raw_state) = self.core.serialize() {
                 self.rewind.push_snapshot(
                     self.frame_count,
@@ -287,29 +346,38 @@ impl EmulatorSession {
         }
     }
 
-    fn step_replay_tick(&mut self) {
+    fn step_replay_tick(&mut self, dt_secs: f64) {
         let Some(ref mut pb) = self.replay_play else {
             self.mode = PlayMode::Live;
             return;
         };
         let speed = pb.speed.clamp(0.25, 2.0);
-        self.speed_accum += speed;
-        let steps = self.speed_accum.floor() as u32;
-        self.speed_accum -= steps as f32;
+        let steps = self
+            .pacer
+            .advance(dt_secs, f64::from(self.fps()), f64::from(speed));
 
         let mut finished = false;
-        for _ in 0..steps {
-            let Some(inp) = self.replay_play.as_mut().and_then(|p| p.next_input()) else {
-                finished = true;
-                break;
-            };
-            self.core.run_frame(inp, false);
-            self.collect_av(speed);
+        let mut ran = 0u32;
+        if steps > 0 {
+            self.core.clear_audio();
+            for s in 0..steps {
+                let Some(inp) = self.replay_play.as_mut().and_then(|p| p.next_input()) else {
+                    finished = true;
+                    break;
+                };
+                let is_last = s + 1 == steps;
+                self.core.run_frame(inp, !is_last, false);
+                ran += 1;
+            }
+            if ran > 0 {
+                self.collect_av(speed);
+            }
         }
         if finished {
             // End of highlight replay: seamlessly return to live play at the end frame.
             self.replay_play = None;
             self.mode = PlayMode::Live;
+            self.pacer.reset();
             self.wsola.reset();
         }
     }
@@ -324,13 +392,14 @@ impl EmulatorSession {
 
         self.raw_audio_scratch.clear();
         self.core.take_audio(&mut self.raw_audio_scratch);
-        if !self.raw_audio_scratch.is_empty() {
-            self.resampled_scratch.clear();
-            self.resampler
-                .process(&self.raw_audio_scratch, &mut self.resampled_scratch);
-            self.wsola
-                .process(&self.resampled_scratch, speed, &mut self.audio_out);
-        }
+        process_audio_stream(
+            &mut self.resampler,
+            &mut self.wsola,
+            &self.raw_audio_scratch,
+            speed,
+            &mut self.resampled_scratch,
+            &mut self.audio_out,
+        );
     }
 
     /// Enter visual Rewind Timeline scrubbing mode.
@@ -357,10 +426,11 @@ impl EmulatorSession {
         self.replay_rec.clear();
         self.scrub_saved_state = None;
         self.mode = PlayMode::Live;
-        self.speed_accum = 0.0;
+        self.pacer.reset();
         self.wsola.reset();
         // Run one silent/visible frame with zero input so screen & layers immediately reflect restored state.
-        self.core.run_frame(0, false);
+        self.core.clear_audio();
+        self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         true
     }
@@ -371,6 +441,7 @@ impl EmulatorSession {
             let _ = self.core.unserialize(&st);
         }
         self.mode = PlayMode::Live;
+        self.pacer.reset();
         self.wsola.reset();
     }
 
@@ -386,12 +457,12 @@ impl EmulatorSession {
         // Silently advance to exact start of the highlight window.
         for _ in 0..skip_inside {
             if let Some(inp) = pb.next_input() {
-                self.core.run_frame(inp, true);
+                self.core.run_frame(inp, true, true);
             }
         }
         self.replay_play = Some(pb);
         self.mode = PlayMode::Replay;
-        self.speed_accum = 0.0;
+        self.pacer.reset();
         self.wsola.reset();
         true
     }
@@ -401,7 +472,7 @@ impl EmulatorSession {
         self.replay_play = None;
         self.replay_rec.clear();
         self.mode = PlayMode::Live;
-        self.speed_accum = 0.0;
+        self.pacer.reset();
         self.wsola.reset();
     }
 
@@ -423,8 +494,10 @@ impl EmulatorSession {
             return Err(format!("core rejected state from slot {slot}"));
         }
         self.replay_rec.clear();
+        self.pacer.reset();
         self.wsola.reset();
-        self.core.run_frame(0, false);
+        self.core.clear_audio();
+        self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         Ok(())
     }
@@ -479,4 +552,68 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_pacer_matches_core_fps_across_display_rates() {
+        // 120 Hz browser display driving a 60 Hz NTSC core must run 60 emulated frames/sec.
+        let mut p120 = FramePacer::new();
+        let total_120: u32 = (0..120).map(|_| p120.advance(1.0 / 120.0, 60.0, 1.0)).sum();
+        assert_eq!(total_120, 60);
+
+        // 60 Hz display driving a 50 Hz PAL core must run 50 emulated frames/sec.
+        let mut p50 = FramePacer::new();
+        let total_50: u32 = (0..60).map(|_| p50.advance(1.0 / 60.0, 50.0, 1.0)).sum();
+        assert_eq!(total_50, 50);
+
+        // 60 Hz display driving a 59.7275 Hz GBA core for 10 seconds -> 597 frames.
+        let mut pgba = FramePacer::new();
+        let total_gba: u32 = (0..600).map(|_| pgba.advance(1.0 / 60.0, 59.7275, 1.0)).sum();
+        assert_eq!(total_gba, 597);
+
+        // 60 Hz display at 3× fast-forward -> 180 emulated frames/sec.
+        let mut pff = FramePacer::new();
+        let total_ff: u32 = (0..60).map(|_| pff.advance(1.0 / 60.0, 60.0, 3.0)).sum();
+        assert_eq!(total_ff, 180);
+
+        // 60 Hz display at 0.35× bullet time -> 21 emulated frames/sec.
+        let mut pbt = FramePacer::new();
+        let total_bt: u32 = (0..60).map(|_| pbt.advance(1.0 / 60.0, 60.0, 0.35)).sum();
+        assert_eq!(total_bt, 21);
+    }
+
+    #[test]
+    fn fast_forward_3x_audio_preserves_full_output_rate() {
+        let mut resampler = StereoResampler::new(48_000.0, OUTPUT_SAMPLE_RATE as f64);
+        let mut wsola = WsolaStretcher::new(OUTPUT_SAMPLE_RATE);
+        let mut resampled = Vec::new();
+        let mut out = Vec::new();
+
+        // Simulate 1 second of 60 Hz display ticks at 3× speed (3 emulated frames = 2400 stereo
+        // frames per display tick collected from all advanced frames before WSOLA compression).
+        let frames_per_emu_frame = (OUTPUT_SAMPLE_RATE / 60) as usize;
+        let mut phase = 0.0f64;
+        for _tick in 0..60 {
+            let mut raw = Vec::with_capacity(frames_per_emu_frame * 3 * 2);
+            for _ in 0..(frames_per_emu_frame * 3) {
+                let s = ((phase * std::f64::consts::TAU * 440.0 / OUTPUT_SAMPLE_RATE as f64).sin()
+                    * 16000.0) as i16;
+                raw.push(s);
+                raw.push(s);
+                phase += 1.0;
+            }
+            process_audio_stream(&mut resampler, &mut wsola, &raw, 3.0, &mut resampled, &mut out);
+        }
+
+        let out_stereo_frames = out.len() / 2;
+        // Full 1.0s at 48 kHz = 48,000 stereo frames (minus ~1 WSOLA window latency).
+        assert!(
+            out_stereo_frames >= 42_000 && out_stereo_frames <= 50_000,
+            "3x fast-forward WSOLA should supply ~48000 stereo frames/sec, got {out_stereo_frames}"
+        );
+    }
 }
