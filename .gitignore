@@ -1,0 +1,10 @@
+/target/
+/dist/
+/.cache/
+/bazel-*
+/cores/src/
+/cores/build/
+/web/node_modules/
+/web/dist/
+*.swp
+.DS_Store
