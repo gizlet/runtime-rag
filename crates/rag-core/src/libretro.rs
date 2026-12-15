@@ -958,6 +958,28 @@ impl LibretroCore {
         true
     }
 
+    pub fn read_rtc(&self) -> Option<Vec<u8>> {
+        let size = unsafe { (self.fns.get_memory_size)(RETRO_MEMORY_RTC) };
+        let ptr = unsafe { (self.fns.get_memory_data)(RETRO_MEMORY_RTC) };
+        if size == 0 || ptr.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
+        Some(slice.to_vec())
+    }
+
+    pub fn write_rtc(&mut self, data: &[u8]) -> bool {
+        let size = unsafe { (self.fns.get_memory_size)(RETRO_MEMORY_RTC) };
+        let ptr = unsafe { (self.fns.get_memory_data)(RETRO_MEMORY_RTC) };
+        if size == 0 || ptr.is_null() {
+            return false;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, size) };
+        let n = size.min(data.len());
+        dst[..n].copy_from_slice(&data[..n]);
+        true
+    }
+
     pub fn apply_cheats(&mut self, cheats: &[(String, bool)]) {
         unsafe { (self.fns.cheat_reset)() };
         for (idx, (code, enabled)) in cheats.iter().enumerate() {

@@ -59,6 +59,13 @@ def main() -> None:
         lines.append(
             f"| {src['name']} (Debian forky) | {src['version']} | LGPL-2.1-or-later | see `sources.lock.json` |"
         )
+    lines += [
+        "| gizlet/rayui (embedded UI library) | v0.6.0 | MIT | `licenses/rayui-MIT.txt` |",
+        "| gizlet/device-input (embedded input library) | v2.1.0 | MIT | `licenses/gizlet-device-input-MIT.txt` |",
+        "| Inter font (embedded via rayui) | bundled | OFL-1.1 | `licenses/Inter-OFL.txt` |",
+        "| Space Grotesk font (embedded via rayui) | bundled | OFL-1.1 | `licenses/SpaceGrotesk-OFL.txt` |",
+        "| DroidSansFallback font (embedded via rayui) | bundled | Apache-2.0 | `licenses/DroidSansFallback-LICENSE.txt` |",
+    ]
 
     if installed_docs:
         lines += [

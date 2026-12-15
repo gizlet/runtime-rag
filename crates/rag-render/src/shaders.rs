@@ -130,13 +130,10 @@ uniform vec4 uPal1;
 uniform vec4 uPal2;
 uniform vec4 uPal3;
 uniform float uGhostMix;
+uniform float uApplyDmgPal;
 
 vec3 mapDmg(vec3 rgb) {
-    // Detect whether the pixel is grayscale (DMG) vs full color (GBC).
-    float cmax = max(rgb.r, max(rgb.g, rgb.b));
-    float cmin = min(rgb.r, min(rgb.g, rgb.b));
-    float sat = cmax - cmin;
-    if (sat > 0.09) {
+    if (uApplyDmgPal < 0.5) {
         return rgb;
     }
     float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
@@ -168,7 +165,8 @@ void main() {
     float selfInk = pixelInk(raw);
     // Cast soft shadow only onto lighter substrate beneath darker floating segments
     float shadowAmt = max(0.0, caster - selfInk * 0.65) * 0.34;
-    col = mix(col, uPal0.rgb * 0.65, shadowAmt);
+    vec3 shadowTint = uApplyDmgPal > 0.5 ? (uPal0.rgb * 0.65) : vec3(0.05, 0.06, 0.08);
+    col = mix(col, shadowTint, shadowAmt);
 
     // Subtle LCD dot-matrix cell gap
     vec2 cell = fract(uv * uSrcSize);
@@ -246,11 +244,6 @@ uniform vec4 uPal2;
 uniform vec4 uPal3;
 
 vec3 mapDmgHd2d(vec3 rgb) {
-    float cmax = max(rgb.r, max(rgb.g, rgb.b));
-    float cmin = min(rgb.r, min(rgb.g, rgb.b));
-    if (cmax - cmin > 0.06) {
-        return rgb; // Preserve GBC color frames verbatim!
-    }
     float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
     if (lum < 0.22) return uPal0.rgb;
     if (lum < 0.52) return uPal1.rgb;
@@ -364,6 +357,7 @@ pub struct ShaderBank {
     pub gb_src_size: i32,
     pub gb_pal: [i32; 4],
     pub gb_ghost_mix: i32,
+    pub gb_apply_dmg_pal: i32,
 
     pub gba_lcd: ffi::Shader,
     pub gba_prev_tex: i32,
@@ -403,6 +397,7 @@ impl ShaderBank {
                     loc(gb_glass, c"uPal3"),
                 ],
                 gb_ghost_mix: loc(gb_glass, c"uGhostMix"),
+                gb_apply_dmg_pal: loc(gb_glass, c"uApplyDmgPal"),
 
                 gba_lcd,
                 gba_prev_tex: loc(gba_lcd, c"uPrevTex"),

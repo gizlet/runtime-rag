@@ -89,8 +89,11 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # 2. Root self-mounted runtime.sqfs (`bin/launch` loop-mounts runtime.sqfs itself).
+# Ensure root owns save_root since bin/launch drops CAP_DAC_OVERRIDE before exec'ing rag.
 save_root=$work/save-root
-mkdir -p "$save_root"
+sudo mkdir -p "$save_root"
+sudo chown 0:0 "$save_root"
+sudo chmod 0755 "$save_root"
 sudo GIZLET_RUNTIME_1="$rt1" "$pkg/bin/launch" run \
     --dir="$content" --entry="test.nes" --save="$save_root" \
     -- --core nestopia --headless --max-frames 120 --no-auto-resume

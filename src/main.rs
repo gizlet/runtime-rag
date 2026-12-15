@@ -926,7 +926,15 @@ impl RagApp {
                     }
                     let bits = self.controls.to_libretro_bits()
                         | scripted_bits_at(&self.opts.script, self.tick_index);
+                    #[cfg(target_os = "emscripten")]
+                    if self.tick_index == 0 {
+                        println!("[rag-web] frame0:step");
+                    }
                     self.session.step_display_tick(step_dt, bits, active_speed);
+                    #[cfg(target_os = "emscripten")]
+                    if self.tick_index == 0 {
+                        println!("[rag-web] frame0:step-done");
+                    }
                     if let Some((strong, weak)) = self.session.core.take_rumble() {
                         self.controls.rumble(strong, weak, 120);
                     }
@@ -982,6 +990,10 @@ impl RagApp {
         self.audio.push_and_pump(&self.session.audio_out, mute_audio);
 
         // Pre-pass GPU texture uploads BEFORE BeginDrawing() (keeps Mali-G31 single render pass).
+        #[cfg(target_os = "emscripten")]
+        if self.tick_index == 0 {
+            println!("[rag-web] frame0:upload");
+        }
         self.stage.upload(
             &self.session.video,
             &self.session.layers,
@@ -1005,6 +1017,7 @@ impl RagApp {
             core: self.session.core_id,
             mode: self.session.config.display_mode,
             gb_palette: self.session.config.gb_palette,
+            gb_is_dmg: self.session.is_dmg_gb(),
             hd2d_depth: self.session.config.hd2d_depth,
             lcd_ghosting: self.session.config.lcd_ghosting,
             aspect_ratio: self.session.aspect_ratio(),
@@ -1077,6 +1090,10 @@ impl RagApp {
         }
 
         unsafe { ffi::EndDrawing() };
+        #[cfg(target_os = "emscripten")]
+        if self.tick_index == 0 {
+            println!("[rag-web] frame0:draw-done");
+        }
 
         for msg in overlay_msgs {
             if let Some(toast) =

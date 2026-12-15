@@ -63,6 +63,7 @@ rag_runtime(
     cores = ":cores",
     launcher = ":launcher",
     license_file = "//:LICENSE",
+    notices = "@rag_arm64_bin//:notices.tar",
     out = "runtime.sqfs",
     rag_bin = "@rag_arm64_bin//:rag",
     root = ":build-root",

@@ -79,6 +79,7 @@ pub fn process_audio_stream(
 pub struct LiveSnapshotGuard {
     pub state: Option<Vec<u8>>,
     pub sram: Option<Vec<u8>>,
+    pub rtc: Option<Vec<u8>>,
     pub video_rgba: Vec<u8>,
     pub video_width: u32,
     pub video_height: u32,
@@ -88,11 +89,13 @@ impl LiveSnapshotGuard {
     pub fn capture(
         state: Option<Vec<u8>>,
         sram: Option<Vec<u8>>,
+        rtc: Option<Vec<u8>>,
         video: &VideoFrame,
     ) -> Self {
         Self {
             state,
             sram,
+            rtc,
             video_rgba: video.rgba.clone(),
             video_width: video.width,
             video_height: video.height,
@@ -100,7 +103,7 @@ impl LiveSnapshotGuard {
     }
 
     pub fn is_active(&self) -> bool {
-        self.state.is_some() || self.sram.is_some()
+        self.state.is_some() || self.sram.is_some() || self.rtc.is_some()
     }
 
     pub fn take(&mut self) -> Option<Self> {
@@ -113,6 +116,7 @@ impl LiveSnapshotGuard {
     pub fn clear(&mut self) {
         self.state = None;
         self.sram = None;
+        self.rtc = None;
         self.video_rgba.clear();
         self.video_width = 0;
         self.video_height = 0;
@@ -145,6 +149,7 @@ pub struct EmulatorSession {
     pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
+    last_rtc_hash: u64,
     /// Live snapshot saved before entering RewindScrub or Replay so cancel/shutdown never rolls back progress.
     scrub_guard: LiveSnapshotGuard,
     replay_guard: LiveSnapshotGuard,
@@ -163,6 +168,18 @@ fn finish_manual_load_transition(
     replay_guard.clear();
     scrub_guard.clear();
     *mode = PlayMode::Live;
+}
+
+/// Invalidate prior replay recording when cheat configuration changes so highlight playback
+/// cannot execute historical inputs under mismatched cheat state.
+fn finish_cheat_toggle_transition(cheats: &mut CheatSet, idx: usize, replay_rec: &mut ReplayRecorder) -> bool {
+    if let Some(c) = cheats.entries.get_mut(idx) {
+        c.enabled = !c.enabled;
+        replay_rec.clear();
+        true
+    } else {
+        false
+    }
 }
 
 /// Terminate active Highlight Replay when the player explicitly takes over live play at a
@@ -239,11 +256,17 @@ impl EmulatorSession {
         let staging_dir = store.root.join("logs");
         core.load_game(&rom.filename, &rom.data, &staging_dir)?;
 
-        // Restore RetroArch-compatible `/save/saves/<stem>.srm` battery SRAM.
+        // Restore RetroArch-compatible `/save/saves/<stem>.srm` battery SRAM and `.rtc` clock data.
         let mut last_sram_hash = 0u64;
         if let Some(sram) = store.load_sram() {
             if core.write_sram(&sram) {
                 last_sram_hash = fnv1a_64(&sram);
+            }
+        }
+        let mut last_rtc_hash = 0u64;
+        if let Some(rtc) = store.load_rtc() {
+            if core.write_rtc(&rtc) {
+                last_rtc_hash = fnv1a_64(&rtc);
             }
         }
 
@@ -291,6 +314,7 @@ impl EmulatorSession {
             pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
+            last_rtc_hash,
             scrub_guard: LiveSnapshotGuard::default(),
             replay_guard: LiveSnapshotGuard::default(),
             scrub_index: 0,
@@ -326,9 +350,12 @@ impl EmulatorSession {
         let _ = self.store.save_config(&self.config);
     }
 
+    pub fn is_dmg_gb(&self) -> bool {
+        self.core_id == CoreId::Gambatte && self.rom.is_dmg_gb()
+    }
+
     pub fn toggle_cheat(&mut self, idx: usize) {
-        if let Some(c) = self.cheats.entries.get_mut(idx) {
-            c.enabled = !c.enabled;
+        if finish_cheat_toggle_transition(&mut self.cheats, idx, &mut self.replay_rec) {
             self.core.apply_cheats(&self.cheats.to_core_pairs());
             let _ = self.store.save_cheats_file(&self.cheats);
         }
@@ -486,6 +513,9 @@ impl EmulatorSession {
         if let Some(sram) = guard.sram {
             let _ = self.core.write_sram(&sram);
         }
+        if let Some(rtc) = guard.rtc {
+            let _ = self.core.write_rtc(&rtc);
+        }
         if !guard.video_rgba.is_empty() && guard.video_width > 0 && guard.video_height > 0 {
             self.video.rgba = guard.video_rgba;
             self.video.width = guard.video_width;
@@ -502,6 +532,7 @@ impl EmulatorSession {
         self.scrub_guard = LiveSnapshotGuard::capture(
             self.core.serialize(),
             self.core.read_sram(),
+            self.core.read_rtc(),
             &self.video,
         );
         self.scrub_index = self.rewind.len() - 1;
@@ -550,6 +581,7 @@ impl EmulatorSession {
         let live_guard = LiveSnapshotGuard::capture(
             self.core.serialize(),
             self.core.read_sram(),
+            self.core.read_rtc(),
             &self.video,
         );
         if !self.core.unserialize(&pb.keyframe_raw) {
@@ -644,6 +676,12 @@ impl EmulatorSession {
                         self.last_sram_hash = h;
                     }
                 }
+                if let Some(ref rtc) = self.replay_guard.rtc {
+                    let h = fnv1a_64(rtc);
+                    if h != self.last_rtc_hash && self.store.save_rtc(rtc).is_ok() {
+                        self.last_rtc_hash = h;
+                    }
+                }
                 if self.config.auto_resume && self.frame_count > 0 {
                     if let Some(ref st) = self.replay_guard.state {
                         let _ = self.store.write_slot(
@@ -661,6 +699,12 @@ impl EmulatorSession {
                     let h = fnv1a_64(sram);
                     if h != self.last_sram_hash && self.store.save_sram(sram).is_ok() {
                         self.last_sram_hash = h;
+                    }
+                }
+                if let Some(ref rtc) = self.scrub_guard.rtc {
+                    let h = fnv1a_64(rtc);
+                    if h != self.last_rtc_hash && self.store.save_rtc(rtc).is_ok() {
+                        self.last_rtc_hash = h;
                     }
                 }
                 if self.config.auto_resume && self.frame_count > 0 {
@@ -682,7 +726,9 @@ impl EmulatorSession {
                 }
             }
         }
-        let _ = self.store.save_config(&self.config);
+        if let Err(e) = self.store.save_config(&self.config) {
+            eprintln!("[RAG] warning: {e}");
+        }
         let now = now_unix();
         let elapsed = now.saturating_sub(self.session_start_unix);
         if elapsed > 0 {
@@ -690,7 +736,9 @@ impl EmulatorSession {
             self.session_start_unix = now;
         }
         self.meta.last_played_unix = now;
-        let _ = self.store.save_meta(&self.meta);
+        if let Err(e) = self.store.save_meta(&self.meta) {
+            eprintln!("[RAG] warning: {e}");
+        }
     }
 
     pub fn export_screenshot(&self) -> Result<PathBuf, String> {
@@ -717,10 +765,18 @@ impl EmulatorSession {
                 }
             }
         }
+        if let Some(rtc) = self.core.read_rtc() {
+            let h = fnv1a_64(&rtc);
+            if h != self.last_rtc_hash {
+                if self.store.save_rtc(&rtc).is_ok() {
+                    self.last_rtc_hash = h;
+                }
+            }
+        }
     }
 
     /// Graceful shutdown hook (exit or SIGTERM): restores any pre-replay/pre-scrub live state
-    /// unless the player explicitly took over, then persists SRAM, `auto.state`, `rag.json`, and `meta.json`.
+    /// unless the player explicitly took over, then persists SRAM, RTC, `auto.state`, `rag.json`, and `meta.json`.
     pub fn shutdown_save(&mut self) {
         match self.mode {
             PlayMode::Replay => self.cancel_replay(),
@@ -731,11 +787,15 @@ impl EmulatorSession {
         if self.config.auto_resume && self.frame_count > 0 {
             let _ = self.save_slot(0);
         }
-        let _ = self.store.save_config(&self.config);
+        if let Err(e) = self.store.save_config(&self.config) {
+            eprintln!("[RAG] warning: {e}");
+        }
         let elapsed = now_unix().saturating_sub(self.session_start_unix);
         self.meta.play_seconds = self.meta.play_seconds.saturating_add(elapsed);
         self.meta.last_played_unix = now_unix();
-        let _ = self.store.save_meta(&self.meta);
+        if let Err(e) = self.store.save_meta(&self.meta) {
+            eprintln!("[RAG] warning: {e}");
+        }
     }
 }
 
@@ -828,6 +888,7 @@ mod tests {
         let mut guard = LiveSnapshotGuard::capture(
             Some(vec![1, 2, 3]),
             Some(vec![9, 8]),
+            Some(vec![4, 5, 6, 7]),
             &vf,
         );
         assert!(guard.is_active());
@@ -835,11 +896,12 @@ mod tests {
         let taken = guard.take().expect("must preserve live state before takeover");
         assert_eq!(taken.state.as_deref(), Some(&[1, 2, 3][..]));
         assert_eq!(taken.sram.as_deref(), Some(&[9, 8][..]));
+        assert_eq!(taken.rtc.as_deref(), Some(&[4, 5, 6, 7][..]));
         assert_eq!(taken.video_rgba.len(), 16);
         assert!(!guard.is_active());
 
         // Explicit takeover clears the guard so shutdown persists the new position.
-        let mut guard2 = LiveSnapshotGuard::capture(Some(vec![4]), Some(vec![5]), &vf);
+        let mut guard2 = LiveSnapshotGuard::capture(Some(vec![4]), Some(vec![5]), Some(vec![6]), &vf);
         guard2.clear();
         assert!(guard2.take().is_none());
     }
@@ -860,7 +922,8 @@ mod tests {
             cursor: 1,
             speed: 0.5,
         });
-        let mut replay_guard = LiveSnapshotGuard::capture(Some(vec![7, 8]), Some(vec![9]), &vf);
+        let mut replay_guard =
+            LiveSnapshotGuard::capture(Some(vec![7, 8]), Some(vec![9]), None, &vf);
         let mut scrub_guard = LiveSnapshotGuard::default();
 
         finish_manual_load_transition(&mut mode, &mut replay_play, &mut replay_guard, &mut scrub_guard);
@@ -870,7 +933,7 @@ mod tests {
 
         // Case 2: manual load while scrubbing Rewind timeline.
         mode = PlayMode::RewindScrub;
-        scrub_guard = LiveSnapshotGuard::capture(Some(vec![10, 11]), Some(vec![12]), &vf);
+        scrub_guard = LiveSnapshotGuard::capture(Some(vec![10, 11]), Some(vec![12]), None, &vf);
         finish_manual_load_transition(&mut mode, &mut replay_play, &mut replay_guard, &mut scrub_guard);
         assert_eq!(mode, PlayMode::Live);
         assert!(!scrub_guard.is_active(), "rewind guard must be cleared after manual load");
@@ -891,7 +954,8 @@ mod tests {
             cursor: 15,
             speed: 0.5,
         });
-        let mut replay_guard = LiveSnapshotGuard::capture(Some(vec![9, 9, 9]), Some(vec![5]), &vf);
+        let mut replay_guard =
+            LiveSnapshotGuard::capture(Some(vec![9, 9, 9]), Some(vec![5]), None, &vf);
         let mut rewind = RewindBuffer::new(256 * 1024);
         let mut replay_rec = ReplayRecorder::default();
         let frame_rgba = vec![0u8; 16 * 16 * 4];
@@ -910,5 +974,28 @@ mod tests {
         assert!(replay_play.is_none());
         assert!(!replay_guard.is_active());
         assert!(rewind.is_empty(), "abandoned future rewind snapshots must be cleared on takeover");
+    }
+
+    #[test]
+    fn cheat_toggle_clears_recorded_replay_history() {
+        let mut cheats = CheatSet::default();
+        cheats.entries.push(crate::cheats::CheatEntry {
+            desc: "Infinite Lives".to_string(),
+            code: "SXIOPO".to_string(),
+            enabled: false,
+        });
+        let mut replay_rec = ReplayRecorder::default();
+        replay_rec.start_segment(0, &[1, 2, 3, 4]);
+        for _ in 0..90 {
+            replay_rec.push_input(0x01);
+        }
+        assert!(replay_rec.build_playback(60, 0.5).is_some());
+
+        assert!(finish_cheat_toggle_transition(&mut cheats, 0, &mut replay_rec));
+        assert!(cheats.entries[0].enabled);
+        assert!(
+            replay_rec.build_playback(60, 0.5).is_none(),
+            "replay recorder must be invalidated after toggling a cheat"
+        );
     }
 }

@@ -262,6 +262,10 @@ impl SaveStore {
         self.saves_dir().join(format!("{}.srm", self.rom_stem))
     }
 
+    pub fn rtc_path(&self) -> PathBuf {
+        self.saves_dir().join(format!("{}.rtc", self.rom_stem))
+    }
+
     pub fn cheats_path(&self) -> PathBuf {
         self.root.join("cheats").join(format!("{}.cht", self.rom_stem))
     }
@@ -330,6 +334,17 @@ impl SaveStore {
             return Ok(());
         }
         atomic_write(&self.srm_path(), data)
+    }
+
+    pub fn load_rtc(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.rtc_path()).ok()
+    }
+
+    pub fn save_rtc(&self, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        atomic_write(&self.rtc_path(), data)
     }
 
     pub fn write_slot(

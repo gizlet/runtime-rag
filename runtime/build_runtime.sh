@@ -16,6 +16,8 @@ tar -xzf /in/cores-aarch64.tar.gz -C "$runtime"
 install -D -m 0755 /in/launch "$runtime/bin/launch"
 install -D -m 0755 /in/rag "$runtime/usr/bin/rag"
 install -D -m 0644 /in/LICENSE "$runtime/usr/share/doc/runtime-rag/copyright"
+mkdir -p "$runtime/usr/share/doc"
+tar -xf /in/frontend-notices.tar -C "$runtime/usr/share/doc"
 
 mkdir -p "$runtime/usr/share/libretro/info"
 for info in /in/info/*.info; do
@@ -69,6 +71,11 @@ for required in \
     bin/launch \
     usr/bin/rag \
     usr/share/doc/runtime-rag/copyright \
+    usr/share/doc/rayui/copyright \
+    usr/share/doc/gizlet-device-input/copyright \
+    usr/share/doc/fonts-inter/copyright \
+    usr/share/doc/fonts-space-grotesk/copyright \
+    usr/share/doc/fonts-droid-sans-fallback/copyright \
     usr/share/doc/nestopia/copyright \
     usr/share/doc/gambatte/copyright \
     usr/share/doc/mgba/copyright \

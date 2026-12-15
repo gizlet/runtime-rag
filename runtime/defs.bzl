@@ -131,6 +131,7 @@ def _rag_runtime_impl(ctx):
         ctx.file.cores: "cores-aarch64.tar.gz",
         ctx.file.launcher: "launch",
         ctx.file.rag_bin: "rag",
+        ctx.file.notices: "frontend-notices.tar",
         ctx.file.license_file: "LICENSE",
     }
     for info in ctx.files.core_infos:
@@ -156,6 +157,7 @@ rag_runtime = rule(
         "core_infos": attr.label_list(mandatory = True, allow_files = [".info"]),
         "launcher": attr.label(mandatory = True, allow_single_file = True),
         "rag_bin": attr.label(mandatory = True, allow_single_file = True),
+        "notices": attr.label(mandatory = True, allow_single_file = True),
         "license_file": attr.label(mandatory = True, allow_single_file = True),
         "out": attr.output(mandatory = True),
         "root": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),

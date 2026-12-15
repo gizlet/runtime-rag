@@ -91,18 +91,27 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ viewport: { width: 560, height: 700 }, deviceScaleFactor: 1 });
   const errors = [];
+  const recentLogs = [];
+  const pushLog = (line) => {
+    recentLogs.push(line);
+    if (recentLogs.length > 40) recentLogs.shift();
+  };
   page.on("crash", () => {
-    console.error("[playtest] Renderer crashed!");
+    console.error("[playtest] Renderer crashed! Recent browser console:");
+    for (const line of recentLogs) console.error(`  ${line}`);
   });
   page.on("pageerror", (e) => {
     console.error(`[playtest] pageerror: ${e.stack || e.message}`);
     errors.push(e.message);
   });
   page.on("requestfailed", (req) => {
-    console.error(`[playtest] requestfailed: ${req.url()} (${req.failure()?.errorText})`);
+    const msg = `requestfailed: ${req.url()} (${req.failure()?.errorText})`;
+    pushLog(msg);
+    console.error(`[playtest] ${msg}`);
   });
   page.on("console", (m) => {
     const t = m.type();
+    pushLog(`${t}: ${m.text()}`);
     if (t === "error") {
       console.error(`[playtest] console.error: ${m.text()}`);
       errors.push(m.text());

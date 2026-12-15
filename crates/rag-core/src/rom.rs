@@ -22,6 +22,17 @@ pub struct LoadedRom {
     pub inferred_core: Option<CoreId>,
 }
 
+impl LoadedRom {
+    /// True when a GB/GBC cartridge header targets monochrome DMG hardware (CGB flag bit 7 clear at 0x143).
+    pub fn is_dmg_gb_header(data: &[u8]) -> bool {
+        data.get(0x143).copied().unwrap_or(0) & 0x80 == 0
+    }
+
+    pub fn is_dmg_gb(&self) -> bool {
+        Self::is_dmg_gb_header(&self.data)
+    }
+}
+
 /// Load a ROM from disk. If the file is a `.zip` archive, extracts the first
 /// supported ROM entry (`.nes`, `.fds`, `.unf`, `.unif`, `.gb`, `.gbc`, `.gba`),
 /// optionally filtered by `preferred_core`.
@@ -214,5 +225,20 @@ mod tests {
         assert_eq!(loaded.filename, "mario.nes");
         assert_eq!(loaded.inferred_core, Some(CoreId::Nestopia));
         assert_eq!(&loaded.data[0..4], b"NES\x1a");
+    }
+
+    #[test]
+    fn distinguishes_dmg_and_gbc_headers() {
+        let mut dmg = vec![0u8; 0x150];
+        dmg[0x143] = 0x00;
+        assert!(LoadedRom::is_dmg_gb_header(&dmg));
+
+        let mut gbc_dual = vec![0u8; 0x150];
+        gbc_dual[0x143] = 0x80;
+        assert!(!LoadedRom::is_dmg_gb_header(&gbc_dual));
+
+        let mut gbc_only = vec![0u8; 0x150];
+        gbc_only[0x143] = 0xC0;
+        assert!(!LoadedRom::is_dmg_gb_header(&gbc_only));
     }
 }

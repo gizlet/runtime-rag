@@ -26,7 +26,7 @@ wasm_cores="$project/build/wasm-cores"
 rm -rf "$wasm_cores"
 "$python" cores/build_cores.py --out "$wasm_cores" --licenses-dir "$wasm_cores/licenses" --target "$target"
 
-export EMCC_CFLAGS="-sUSE_GLFW=3"
+export EMCC_CFLAGS="-O3 -sUSE_GLFW=3 -sGL_ENABLE_GET_PROC_ADDRESS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304"
 
 meta_json=$(cargo metadata --locked --format-version=1 --filter-platform "$target")
 device_input=$("$python" -c 'import json, os, sys; print(os.path.dirname(next(p["manifest_path"] for p in json.loads(sys.stdin.read())["packages"] if p["name"] == "gizlet-device-input")))' <<< "$meta_json")
@@ -47,14 +47,14 @@ EOF
 
     cxx_args=()
     if [ "$needs_cxx" = "1" ]; then
-        cxx_args=(-C link-arg=-lc++ -C link-arg=-lc++abi)
+        cxx_args=(-C linker=em++)
     fi
 
     RAG_STATIC_CORE_DIR="$wasm_cores" \
     cargo rustc --release --locked --target "$target" --bin rag --features "$feat" -- \
         -C link-arg=--js-library -C "link-arg=$project/web/rag_web.js" \
         -C link-arg=--js-library -C "link-arg=$device_input/web/src/emscripten.js" \
-        -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
+        -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sINITIAL_MEMORY=67108864 -C link-arg=-sSTACK_SIZE=4194304 \
         -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
         -C "link-arg=-sEXPORTED_FUNCTIONS=_main,_rag_web_checkpoint" \
         -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,addRunDependency,removeRunDependency" \

@@ -34,7 +34,41 @@ build_rag_arm64() {
 
     RAG_ARM64_BIN="$project/target/$target/release/rag"
     RAG_ARM64_SHA256=$(sha256_of "$RAG_ARM64_BIN")
-    export RAG_ARM64_BIN RAG_ARM64_SHA256
+
+    notices_dir="$project/build/frontend-notices"
+    rm -rf "$notices_dir"
+    mkdir -p "$notices_dir/rayui" "$notices_dir/gizlet-device-input" \
+        "$notices_dir/fonts-inter" "$notices_dir/fonts-space-grotesk" "$notices_dir/fonts-droid-sans-fallback"
+    meta_file="$project/build/cargo-meta-arm64.json"
+    cargo metadata --locked --format-version=1 --filter-platform "$target" > "$meta_file"
+    rayui_dir=$("$python" -c 'import json, os, sys; m = json.load(open(sys.argv[1], encoding="utf-8")); print(os.path.dirname(next(p["manifest_path"] for p in m["packages"] if p["name"] == "rayui")))' "$meta_file")
+    device_input_dir=$("$python" -c 'import json, os, sys; m = json.load(open(sys.argv[1], encoding="utf-8")); print(os.path.dirname(next(p["manifest_path"] for p in m["packages"] if p["name"] == "gizlet-device-input")))' "$meta_file")
+    install -m 644 "$rayui_dir/LICENSE" "$notices_dir/rayui/copyright"
+    install -m 644 "$device_input_dir/LICENSE" "$notices_dir/gizlet-device-input/copyright"
+    install -m 644 "$rayui_dir/fonts/Inter-OFL.txt" "$notices_dir/fonts-inter/copyright"
+    install -m 644 "$rayui_dir/fonts/SpaceGrotesk-OFL.txt" "$notices_dir/fonts-space-grotesk/copyright"
+    install -m 644 "$rayui_dir/fonts/DroidSansFallback-LICENSE.txt" "$notices_dir/fonts-droid-sans-fallback/copyright"
+
+    RAG_ARM64_NOTICES="$project/build/frontend-notices.tar"
+    "$python" - "$notices_dir" "$RAG_ARM64_NOTICES" <<'PY'
+import os, sys, tarfile
+src_dir, out_tar = sys.argv[1], sys.argv[2]
+with tarfile.open(out_tar, "w") as tf:
+    for root, dirs, files in os.walk(src_dir):
+        dirs.sort()
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, src_dir).replace(os.sep, "/")
+            info = tf.gettarinfo(full, arcname=rel)
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            info.mtime = 1795325029
+            info.mode = 0o644
+            with open(full, "rb") as fh:
+                tf.addfile(info, fh)
+PY
+    RAG_ARM64_NOTICES_SHA256=$(sha256_of "$RAG_ARM64_NOTICES")
+    export RAG_ARM64_BIN RAG_ARM64_SHA256 RAG_ARM64_NOTICES RAG_ARM64_NOTICES_SHA256
 }
 
 extract_docs_from_sqfs() {
@@ -50,7 +84,9 @@ extract_docs_from_sqfs() {
 case ${1:-} in
     build)
         build_rag_arm64
-        "$bazel" build --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 \
+        "$bazel" build \
+            --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 \
+            --repo_env=RAG_ARM64_NOTICES --repo_env=RAG_ARM64_NOTICES_SHA256 \
             //runtime:cores //runtime:launcher //runtime:runtime
         ;;
     test)
@@ -65,7 +101,10 @@ case ${1:-} in
         done
         cargo test --workspace --locked
         build_rag_arm64
-        "$bazel" test --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 //...
+        "$bazel" test \
+            --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 \
+            --repo_env=RAG_ARM64_NOTICES --repo_env=RAG_ARM64_NOTICES_SHA256 \
+            //...
         ;;
     package)
         if [ "$#" -gt 2 ] || [ "${2:-$target}" != "$target" ]; then
@@ -73,7 +112,9 @@ case ${1:-} in
             exit 2
         fi
         build_rag_arm64
-        "$bazel" build --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 \
+        "$bazel" build \
+            --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 \
+            --repo_env=RAG_ARM64_NOTICES --repo_env=RAG_ARM64_NOTICES_SHA256 \
             //runtime:launcher //runtime:runtime
         mkdir -p "$dist" "$dist/sources"
         staging=$(mktemp -d)
@@ -83,6 +124,11 @@ case ${1:-} in
         install -m 755 bazel-bin/runtime/launch "$staging/bin/launch"
         install -m 644 bazel-bin/runtime/runtime.sqfs "$staging/runtime.sqfs"
         install -m 644 LICENSE "$staging/licenses/io.gizlet.runtime-rag-MIT.txt"
+        install -m 644 "$project/build/frontend-notices/rayui/copyright" "$staging/licenses/rayui-MIT.txt"
+        install -m 644 "$project/build/frontend-notices/gizlet-device-input/copyright" "$staging/licenses/gizlet-device-input-MIT.txt"
+        install -m 644 "$project/build/frontend-notices/fonts-inter/copyright" "$staging/licenses/Inter-OFL.txt"
+        install -m 644 "$project/build/frontend-notices/fonts-space-grotesk/copyright" "$staging/licenses/SpaceGrotesk-OFL.txt"
+        install -m 644 "$project/build/frontend-notices/fonts-droid-sans-fallback/copyright" "$staging/licenses/DroidSansFallback-LICENSE.txt"
         "$python" scripts/manifest.py gizlet.toml "$staging/manifest.json"
         version=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$staging/manifest.json")
 

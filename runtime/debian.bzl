@@ -34,6 +34,8 @@ core_sources = repository_rule(
 def _rag_arm64_bin_impl(ctx):
     bin_path = ctx.getenv("RAG_ARM64_BIN", "")
     _sha = ctx.getenv("RAG_ARM64_SHA256", "")
+    notices_path = ctx.getenv("RAG_ARM64_NOTICES", "")
+    _notices_sha = ctx.getenv("RAG_ARM64_NOTICES_SHA256", "")
     if bin_path:
         res = ctx.execute(["cp", bin_path, "rag"])
         if res.return_code != 0:
@@ -42,15 +44,21 @@ def _rag_arm64_bin_impl(ctx):
         # Placeholder so `bazel build //runtime:raylib //runtime:launcher //runtime:cores`
         # works before `cargo build --target aarch64-unknown-linux-gnu` runs.
         ctx.file("rag", "RAG_ARM64_BIN_NOT_SET\n", executable = False)
+    if notices_path:
+        res = ctx.execute(["cp", notices_path, "notices.tar"])
+        if res.return_code != 0:
+            fail("Failed copying RAG_ARM64_NOTICES ({}): {}".format(notices_path, res.stderr))
+    else:
+        ctx.file("notices.tar", "", executable = False)
     ctx.file("BUILD.bazel", """\
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["rag"])
+exports_files(["rag", "notices.tar"])
 """)
 
 rag_arm64_bin = repository_rule(
     implementation = _rag_arm64_bin_impl,
-    environ = ["RAG_ARM64_BIN", "RAG_ARM64_SHA256"],
+    environ = ["RAG_ARM64_BIN", "RAG_ARM64_SHA256", "RAG_ARM64_NOTICES", "RAG_ARM64_NOTICES_SHA256"],
     local = True,
 )
 

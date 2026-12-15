@@ -124,6 +124,8 @@ pub struct RenderParams {
     pub core: CoreId,
     pub mode: DisplayModeId,
     pub gb_palette: GbPaletteId,
+    /// True only when Gambatte is running a monochrome DMG ROM (false for GBC color ROMs).
+    pub gb_is_dmg: bool,
     pub hd2d_depth: f32,
     pub lcd_ghosting: bool,
     pub aspect_ratio: f32,
@@ -308,6 +310,11 @@ impl StageRenderer {
                 }
                 let ghost = if params.lcd_ghosting { 0.28f32 } else { 0.0f32 };
                 set_f32(self.shaders.gb_glass, self.shaders.gb_ghost_mix, ghost);
+                set_f32(
+                    self.shaders.gb_glass,
+                    self.shaders.gb_apply_dmg_pal,
+                    if params.gb_is_dmg { 1.0 } else { 0.0 },
+                );
                 ffi::BeginShaderMode(self.shaders.gb_glass);
                 if self.prev_frame.tex.id != 0 && self.shaders.gb_prev_tex >= 0 {
                     ffi::SetShaderValueTexture(
@@ -349,8 +356,8 @@ impl StageRenderer {
         let depth_mul = params.hd2d_depth.clamp(0.0, 1.8) * self.hd2d_blend;
         let color_mode = match params.core {
             CoreId::Mgba => 1.0f32,
-            CoreId::Gambatte => 2.0f32,
-            CoreId::Nestopia => 0.0f32,
+            CoreId::Gambatte if params.gb_is_dmg => 2.0f32,
+            _ => 0.0f32,
         };
 
         // Clip strictly to the game viewport so tilted layers never spill into bezel.
@@ -363,7 +370,7 @@ impl StageRenderer {
             );
             set_vec2(sh, self.shaders.hd2d_tilt, [self.tilt.0, self.tilt.1]);
             set_f32(sh, self.shaders.hd2d_color_mode, color_mode);
-            if params.core == CoreId::Gambatte {
+            if params.core == CoreId::Gambatte && params.gb_is_dmg {
                 let pal = gb_palette_colors(params.gb_palette);
                 for (i, shade) in pal.shades.iter().enumerate() {
                     set_vec4(sh, self.shaders.hd2d_pal[i], [shade[0], shade[1], shade[2], 1.0]);
