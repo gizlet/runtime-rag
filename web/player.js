@@ -61,3 +61,17 @@ globalThis.ragReady = function (coreName, modeName) {
   canvas.dataset.mode = modeName;
   statusText.hidden = true;
 };
+
+function checkpointOnLifecycle() {
+  if (canvas.dataset.ragReady !== "true") return;
+  try {
+    Module._rag_web_checkpoint?.();
+  } catch (err) {
+    console.warn("RAG: lifecycle checkpoint failed:", err?.message || err);
+  }
+}
+
+window.addEventListener("pagehide", checkpointOnLifecycle);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") checkpointOnLifecycle();
+});

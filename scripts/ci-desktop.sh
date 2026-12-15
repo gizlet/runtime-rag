@@ -30,11 +30,62 @@ for target in "$@"; do
     echo "=== Building desktop target: $target ==="
     stage="build/desktop-stage/$target"
     rm -rf "$stage"
-    mkdir -p "$stage/cores" "$stage/info"
+    mkdir -p "$stage/cores" "$stage/info" "$stage/licenses"
 
-    "$python" cores/build_cores.py --out "$stage/cores" --target "$target"
+    "$python" cores/build_cores.py --out "$stage/cores" --licenses-dir "$stage/licenses" --target "$target"
     cp cores/info/*.info "$stage/info/"
     cp LICENSE README.md "$stage/"
+    cp LICENSE "$stage/licenses/rag-MIT.txt"
+
+    "$python" - "$target" "$stage" "$version" <<'PY'
+import json, pathlib, shutil, subprocess, sys
+target, stage_s, version = sys.argv[1], sys.argv[2], sys.argv[3]
+stage = pathlib.Path(stage_s)
+lic = stage / "licenses"
+meta = json.loads(subprocess.check_output(
+    ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
+    text=True,
+))
+def pkg_dir(name: str) -> pathlib.Path:
+    return pathlib.Path(next(p["manifest_path"] for p in meta["packages"] if p["name"] == name)).parent
+
+rayui = pkg_dir("rayui")
+devin = pkg_dir("gizlet-device-input")
+raylib_sys = pkg_dir("raylib-sys")
+
+shutil.copy2(rayui / "LICENSE", lic / "rayui-MIT.txt")
+for font_lic in ("Inter-OFL.txt", "SpaceGrotesk-OFL.txt", "DroidSansFallback-LICENSE.txt"):
+    src = rayui / "fonts" / font_lic
+    if src.is_file():
+        shutil.copy2(src, lic / font_lic)
+shutil.copy2(devin / "LICENSE", lic / "gizlet-device-input-MIT.txt")
+rl_lic = raylib_sys / "raylib" / "LICENSE"
+if rl_lic.is_file():
+    shutil.copy2(rl_lic, lic / "raylib-ZLIB.txt")
+
+notice = f"""# Third-Party Software Notices — RAG ({version}, {target})
+
+This distribution bundles RAG (`rag`, MIT) with dynamically loaded libretro cores
+and supporting libraries. Complete license texts are included under `licenses/`.
+
+| Component | License | License Text |
+| --- | --- | --- |
+| RAG (`rag`) | MIT | `licenses/rag-MIT.txt` |
+| Nestopia UE (`cores/nestopia_libretro.*`) | GPL-2.0-or-later | `licenses/nestopia-GPL-2.0.txt` |
+| Gambatte (`cores/gambatte_libretro.*`) | GPL-2.0-or-later | `licenses/gambatte-GPL-2.0.txt` |
+| mGBA (`cores/mgba_libretro.*`) | MPL-2.0 | `licenses/mgba-MPL-2.0.txt` |
+| libinih (bundled in mGBA) | BSD-3-Clause | `licenses/libinih-BSD-3-Clause.txt` |
+| raylib 6.0 | zlib/libpng | `licenses/raylib-ZLIB.txt` |
+| gizlet/rayui | MIT | `licenses/rayui-MIT.txt` |
+| gizlet/device-input | MIT | `licenses/gizlet-device-input-MIT.txt` |
+| Inter & Space Grotesk fonts | OFL-1.1 | `licenses/Inter-OFL.txt`, `licenses/SpaceGrotesk-OFL.txt` |
+| DroidSansFallback font | Apache-2.0 | `licenses/DroidSansFallback-LICENSE.txt` |
+
+Source code and build scripts for all patched cores are published alongside
+this release at https://github.com/gizlet/runtime-rag.
+"""
+(stage / "NOTICE.md").write_text(notice, encoding="utf-8")
+PY
 
     if [ "$target" = "x86_64-apple-darwin" ]; then
         MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked --target "$target"

@@ -1101,19 +1101,24 @@ impl RagApp {
 
         #[cfg(target_os = "emscripten")]
         if self.tick_index % 300 == 0 {
-            self.session.flush_sram_if_changed();
-            unsafe {
-                extern "C" {
-                    fn rag_web_flush_saves();
-                }
-                rag_web_flush_saves();
-            }
+            self.browser_checkpoint();
         }
 
         if reached_max || self.want_quit {
             return false;
         }
         true
+    }
+
+    #[cfg(target_os = "emscripten")]
+    fn browser_checkpoint(&mut self) {
+        self.session.checkpoint_live_progress();
+        unsafe {
+            extern "C" {
+                fn rag_web_flush_saves();
+            }
+            rag_web_flush_saves();
+        }
     }
 
     fn shutdown(&mut self) {
@@ -1166,8 +1171,14 @@ fn browser_active() -> bool {
 #[cfg(target_os = "emscripten")]
 mod em_loop {
     use super::RagApp;
+    use std::cell::Cell;
     use std::ffi::c_void;
     use std::os::raw::c_int;
+
+    thread_local! {
+        static ACTIVE_APP: Cell<*mut RagApp> = const { Cell::new(std::ptr::null_mut()) };
+        static IN_TICK: Cell<bool> = const { Cell::new(false) };
+    }
 
     extern "C" {
         fn emscripten_cancel_main_loop();
@@ -1179,9 +1190,29 @@ mod em_loop {
         );
     }
 
+    /// Invoked by browser `pagehide` / `visibilitychange` (hidden) listeners in `player.js`
+    /// so ordinary page reloads and tab closes persist `auto.state` and SRAM synchronously.
+    #[no_mangle]
+    pub extern "C" fn rag_web_checkpoint() {
+        if IN_TICK.with(|c| c.get()) {
+            return;
+        }
+        ACTIVE_APP.with(|cell| {
+            let ptr = cell.get();
+            if !ptr.is_null() {
+                let app = unsafe { &mut *ptr };
+                app.browser_checkpoint();
+            }
+        });
+    }
+
     extern "C" fn tick(arg: *mut c_void) {
+        IN_TICK.with(|c| c.set(true));
         let app = unsafe { &mut *(arg as *mut RagApp) };
-        if !app.frame() {
+        let keep_going = app.frame();
+        IN_TICK.with(|c| c.set(false));
+        if !keep_going {
+            ACTIVE_APP.with(|cell| cell.set(std::ptr::null_mut()));
             app.shutdown();
             unsafe {
                 emscripten_cancel_main_loop();
@@ -1191,8 +1222,9 @@ mod em_loop {
     }
 
     pub fn run(app: RagApp) {
-        let ptr = Box::into_raw(Box::new(app)) as *mut c_void;
-        unsafe { emscripten_set_main_loop_arg(tick, ptr, 0, 1) };
+        let ptr = Box::into_raw(Box::new(app));
+        ACTIVE_APP.with(|cell| cell.set(ptr));
+        unsafe { emscripten_set_main_loop_arg(tick, ptr as *mut c_void, 0, 1) };
     }
 }
 

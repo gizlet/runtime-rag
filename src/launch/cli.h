@@ -22,6 +22,7 @@ typedef struct {
     const char *lang;
     const char *swap_ab;
     const char *input_config;
+    const char *font_dir;
 } EnvConfig;
 
 typedef struct {

@@ -24,25 +24,26 @@ chroot "$sysroot" /usr/bin/env -i \
     SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
     /bin/sh -eu -c '
         cd /tmp/raylib/src
-        CFLAGS="-O2 -fPIC -fvisibility=hidden -std=gnu99 -DBUILD_LIBTYPE_SHARED \
-            -DPLATFORM_DRM -DGRAPHICS_API_OPENGL_ES3 -DEGL_NO_X11 \
-            -DSUPPORT_FILEFORMAT_JPG=1 -DRL_DEFAULT_BATCH_BUFFERS=24 \
-            -DRL_DEFAULT_BATCH_BUFFER_ELEMENTS=4096 \
-            -I. -Iexternal -I/usr/include/libdrm"
-        pids=""
-        for f in rcore rshapes rtextures rtext rmodels raudio; do
-            gcc $CFLAGS -c "${f}.c" -o "${f}.o" &
-            pids="$pids $!"
-        done
-        for p in $pids; do
-            wait "$p"
-        done
-        gcc -shared -Wl,-soname,libraylib.so.600 -Wl,--as-needed \
-            rcore.o rshapes.o rtextures.o rtext.o rmodels.o raudio.o \
-            -lGLESv2 -lEGL -ldrm -lgbm -lpthread -lrt -lm -ldl \
-            -o /tmp/libraylib.so.600
+        cat > Makefile.rag <<'"'"'EOF'"'"'
+CC := gcc
+CFLAGS := -O2 -fPIC -fvisibility=hidden -std=gnu99 -DBUILD_LIBTYPE_SHARED \
+    -DPLATFORM_DRM -DGRAPHICS_API_OPENGL_ES3 -DEGL_NO_X11 \
+    -DSUPPORT_FILEFORMAT_JPG=1 -DRL_DEFAULT_BATCH_BUFFERS=24 \
+    -DRL_DEFAULT_BATCH_BUFFER_ELEMENTS=4096 \
+    -I. -I/usr/include/libdrm
+OBJS := rcore.o rshapes.o rtextures.o rtext.o rmodels.o raudio.o
+
+/tmp/libraylib.so.600: $(OBJS)
+	$(CC) -shared -Wl,-soname,libraylib.so.600 -Wl,--as-needed $(OBJS) \
+	    -lGLESv2 -lEGL -ldrm -lgbm -lpthread -lrt -lm -ldl -o $@
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+EOF
+        make -f Makefile.rag -j"$(nproc 2>/dev/null || echo 4)"
         readelf -h /tmp/libraylib.so.600 | grep -q "Machine:.*AArch64"
         readelf -dW /tmp/libraylib.so.600 | grep -q "(SONAME).*\[libraylib.so.600\]"
+        readelf --dyn-syms -W /tmp/libraylib.so.600 | grep -q " GLOBAL  *DEFAULT  *[0-9][0-9]* InitWindow$"
         strip --strip-unneeded /tmp/libraylib.so.600
     '
 

@@ -148,6 +148,7 @@ def main() -> None:
     ap.add_argument("--cores", default="nestopia,gambatte,mgba", help="Comma-separated core list")
     ap.add_argument("--cache-dir", default="", help="Tarball download cache directory")
     ap.add_argument("--work-dir", default="", help="Scratch build directory")
+    ap.add_argument("--licenses-dir", default="", help="Optional directory to copy upstream core license texts into")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     args = ap.parse_args()
 
@@ -185,6 +186,10 @@ def main() -> None:
     build_root.mkdir(parents=True, exist_ok=True)
 
     # Extract & patch requested cores
+    licenses_dir = Path(args.licenses_dir).resolve() if args.licenses_dir else None
+    if licenses_dir:
+        licenses_dir.mkdir(parents=True, exist_ok=True)
+
     core_dirs: dict[str, Path] = {}
     for entry in lock["cores"]:
         name = entry["name"]
@@ -202,6 +207,17 @@ def main() -> None:
                 src_f = inih_tmp / fname
                 if src_f.is_file():
                     shutil.copy2(src_f, inih_dir / fname)
+        if licenses_dir:
+            if name == "nestopia" and (cdir / "COPYING").is_file():
+                shutil.copy2(cdir / "COPYING", licenses_dir / "nestopia-GPL-2.0.txt")
+            elif name == "gambatte" and (cdir / "COPYING").is_file():
+                shutil.copy2(cdir / "COPYING", licenses_dir / "gambatte-GPL-2.0.txt")
+            elif name == "mgba":
+                if (cdir / "LICENSE").is_file():
+                    shutil.copy2(cdir / "LICENSE", licenses_dir / "mgba-MPL-2.0.txt")
+                inih_lic = cdir / "src" / "third-party" / "inih" / "LICENSE.txt"
+                if inih_lic.is_file():
+                    shutil.copy2(inih_lic, licenses_dir / "libinih-BSD-3-Clause.txt")
         core_dirs[name] = cdir
 
     cmake_prefix = []

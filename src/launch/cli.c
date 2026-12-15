@@ -148,6 +148,7 @@ EnvConfig load_env_config(EnvLookupFn lookup, void *ctx) {
     cfg.lang = non_empty(lookup("GIZLET_LANG", ctx));
     cfg.swap_ab = non_empty(lookup("GIZLET_SWAP_AB", ctx));
     cfg.input_config = non_empty(lookup("GIZLET_INPUT_CONFIG", ctx));
+    cfg.font_dir = non_empty(lookup("GIZLET_FONT_DIR", ctx));
     return cfg;
 }
 

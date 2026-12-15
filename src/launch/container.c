@@ -52,6 +52,7 @@ int run_rag_container(const RunConfig *cfg) {
 #define CONTAINER_CONTENT_DIR "/run/content"
 #define CONTAINER_SAVE_DIR "/save"
 #define CONTAINER_RAG_RUN_DIR "/run/rag"
+#define CONTAINER_FONT_DIR "/run/rag/fonts"
 #define CONTAINER_GIZLET_SOCK_DIR "/run/gizlet"
 
 typedef struct {
@@ -791,9 +792,23 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         }
     }
 
-    char rt1_fonts[PATH_MAX];
-    bool has_fonts = fmt_path(rt1_fonts, sizeof(rt1_fonts), "%s/share/fonts", ctx->runtime_1) &&
-                     is_dir(rt1_fonts);
+    /* Preserve caller's GIZLET_FONT_DIR read-only inside the container, falling back to Runtime 1 fonts. */
+    const char *container_font_dir = NULL;
+    if (ctx->cfg->env.font_dir && is_dir(ctx->cfg->env.font_dir)) {
+        char host_font_dir[PATH_MAX];
+        if (realpath(ctx->cfg->env.font_dir, host_font_dir) &&
+            fmt_path(path, sizeof(path), "%s%s", ctx->staging_root, CONTAINER_FONT_DIR) &&
+            bind_optional_dir(host_font_dir, path, true, false, MS_NOSUID | MS_NODEV | MS_NOEXEC, ctx->userns_mode) == 0) {
+            container_font_dir = CONTAINER_FONT_DIR;
+        }
+    }
+    if (!container_font_dir) {
+        char rt1_fonts[PATH_MAX];
+        if (fmt_path(rt1_fonts, sizeof(rt1_fonts), "%s/share/fonts", ctx->runtime_1) &&
+            is_dir(rt1_fonts)) {
+            container_font_dir = CONTAINER_RUNTIME_1 "/share/fonts";
+        }
+    }
 
     if (pivot_into_root(ctx->staging_root) != 0) {
         fprintf(stderr, "launch: pivot_root failed: %s\n", strerror(errno));
@@ -847,6 +862,7 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         char env_app_id[256] = "";
         char env_lang[128] = "";
         char env_swap_ab[64] = "";
+        char env_font_dir[256] = "";
         const char *envp[32];
         size_t ec = 0;
         envp[ec++] = "PATH=/usr/sbin:/usr/bin:/sbin:/bin";
@@ -863,8 +879,9 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         envp[ec++] = "GBM_BACKENDS_PATH=" CONTAINER_RUNTIME_1 "/lib/gbm";
         envp[ec++] = "ALSA_CONFIG_DIR=" CONTAINER_RUNTIME_1 "/share/alsa";
         envp[ec++] = "ALSA_CONFIG_PATH=" CONTAINER_RUNTIME_1 "/share/alsa/alsa.conf";
-        if (has_fonts) {
-            envp[ec++] = "GIZLET_FONT_DIR=" CONTAINER_RUNTIME_1 "/share/fonts";
+        if (container_font_dir &&
+            fmt_path(env_font_dir, sizeof(env_font_dir), "GIZLET_FONT_DIR=%s", container_font_dir)) {
+            envp[ec++] = env_font_dir;
         }
         if (staged_input_cfg) {
             envp[ec++] = "GIZLET_INPUT_CONFIG=" CONTAINER_RAG_RUN_DIR "/input.json";

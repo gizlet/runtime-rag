@@ -161,7 +161,7 @@ if(GAMBATTE_SRC_DIR AND EXISTS "${GAMBATTE_SRC_DIR}/libgambatte/libretro/libretr
     if(NOT MSVC)
         target_compile_options(gambatte_libretro PRIVATE
             $<$<COMPILE_LANGUAGE:C>:-O2>
-            $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++98 -fno-exceptions -fno-rtti>
+            $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++98 -fno-rtti>
         )
     else()
         target_compile_options(gambatte_libretro PRIVATE /O2 /utf-8 /wd4244 /wd4267 /wd4996 /wd4146 /wd4566)

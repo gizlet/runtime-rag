@@ -151,6 +151,20 @@ pub struct EmulatorSession {
     pub scrub_index: usize,
 }
 
+/// Terminate any active historical mode (`Replay` / `RewindScrub`) on manual state load
+/// so replay inputs never apply to the loaded state and cancel/shutdown never restores the old guard.
+fn finish_manual_load_transition(
+    mode: &mut PlayMode,
+    replay_play: &mut Option<ReplayPlayback>,
+    replay_guard: &mut LiveSnapshotGuard,
+    scrub_guard: &mut LiveSnapshotGuard,
+) {
+    *replay_play = None;
+    replay_guard.clear();
+    scrub_guard.clear();
+    *mode = PlayMode::Live;
+}
+
 impl EmulatorSession {
     #[cfg(not(target_os = "emscripten"))]
     pub fn open_dynamic(
@@ -569,6 +583,16 @@ impl EmulatorSession {
             .write_slot(slot, &state, &self.video.rgba, self.video.width, self.video.height)
     }
 
+    /// Clear historical playback (`Replay` / `RewindScrub`) state and guards on manual state load.
+    fn clear_historical_playback(&mut self) {
+        finish_manual_load_transition(
+            &mut self.mode,
+            &mut self.replay_play,
+            &mut self.replay_guard,
+            &mut self.scrub_guard,
+        );
+    }
+
     pub fn load_slot(&mut self, slot: usize) -> Result<(), String> {
         let state = self
             .store
@@ -577,6 +601,8 @@ impl EmulatorSession {
         if !self.core.unserialize(&state) {
             return Err(format!("core rejected state from slot {slot}"));
         }
+        self.clear_historical_playback();
+        self.rewind.clear();
         self.replay_rec.clear();
         self.pacer.reset();
         self.wsola.reset();
@@ -584,6 +610,68 @@ impl EmulatorSession {
         self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         Ok(())
+    }
+
+    /// Persist live progress (`auto.state`, battery SRAM, config, metadata) without interrupting
+    /// active playback — used by browser `pagehide`/`visibilitychange` and periodic checkpoints.
+    /// If currently viewing a non-destructive Replay or RewindScrub, persists the preserved live
+    /// snapshot guard instead of the historical preview frame!
+    pub fn checkpoint_live_progress(&mut self) {
+        match self.mode {
+            PlayMode::Replay => {
+                if let Some(ref sram) = self.replay_guard.sram {
+                    let h = fnv1a_64(sram);
+                    if h != self.last_sram_hash && self.store.save_sram(sram).is_ok() {
+                        self.last_sram_hash = h;
+                    }
+                }
+                if self.config.auto_resume && self.frame_count > 0 {
+                    if let Some(ref st) = self.replay_guard.state {
+                        let _ = self.store.write_slot(
+                            0,
+                            st,
+                            &self.replay_guard.video_rgba,
+                            self.replay_guard.video_width,
+                            self.replay_guard.video_height,
+                        );
+                    }
+                }
+            }
+            PlayMode::RewindScrub => {
+                if let Some(ref sram) = self.scrub_guard.sram {
+                    let h = fnv1a_64(sram);
+                    if h != self.last_sram_hash && self.store.save_sram(sram).is_ok() {
+                        self.last_sram_hash = h;
+                    }
+                }
+                if self.config.auto_resume && self.frame_count > 0 {
+                    if let Some(ref st) = self.scrub_guard.state {
+                        let _ = self.store.write_slot(
+                            0,
+                            st,
+                            &self.scrub_guard.video_rgba,
+                            self.scrub_guard.video_width,
+                            self.scrub_guard.video_height,
+                        );
+                    }
+                }
+            }
+            PlayMode::Live | PlayMode::Paused => {
+                self.flush_sram_if_changed();
+                if self.config.auto_resume && self.frame_count > 0 {
+                    let _ = self.save_slot(0);
+                }
+            }
+        }
+        let _ = self.store.save_config(&self.config);
+        let now = now_unix();
+        let elapsed = now.saturating_sub(self.session_start_unix);
+        if elapsed > 0 {
+            self.meta.play_seconds = self.meta.play_seconds.saturating_add(elapsed);
+            self.session_start_unix = now;
+        }
+        self.meta.last_played_unix = now;
+        let _ = self.store.save_meta(&self.meta);
     }
 
     pub fn export_screenshot(&self) -> Result<PathBuf, String> {
@@ -735,5 +823,37 @@ mod tests {
         let mut guard2 = LiveSnapshotGuard::capture(Some(vec![4]), Some(vec![5]), &vf);
         guard2.clear();
         assert!(guard2.take().is_none());
+    }
+
+    #[test]
+    fn manual_load_terminates_replay_and_rewind_guards() {
+        let vf = VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![99; 16],
+            frame_seq: 12,
+        };
+        // Case 1: manual load while in Highlight Replay.
+        let mut mode = PlayMode::Replay;
+        let mut replay_play = Some(ReplayPlayback {
+            keyframe_raw: vec![1, 2, 3],
+            inputs: vec![0x01, 0x02, 0x04],
+            cursor: 1,
+            speed: 0.5,
+        });
+        let mut replay_guard = LiveSnapshotGuard::capture(Some(vec![7, 8]), Some(vec![9]), &vf);
+        let mut scrub_guard = LiveSnapshotGuard::default();
+
+        finish_manual_load_transition(&mut mode, &mut replay_play, &mut replay_guard, &mut scrub_guard);
+        assert_eq!(mode, PlayMode::Live);
+        assert!(replay_play.is_none(), "replay playback must stop after manual load");
+        assert!(!replay_guard.is_active(), "replay guard must be cleared so cancel/exit cannot overwrite load");
+
+        // Case 2: manual load while scrubbing Rewind timeline.
+        mode = PlayMode::RewindScrub;
+        scrub_guard = LiveSnapshotGuard::capture(Some(vec![10, 11]), Some(vec![12]), &vf);
+        finish_manual_load_transition(&mut mode, &mut replay_play, &mut replay_guard, &mut scrub_guard);
+        assert_eq!(mode, PlayMode::Live);
+        assert!(!scrub_guard.is_active(), "rewind guard must be cleared after manual load");
     }
 }

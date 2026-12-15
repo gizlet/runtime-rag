@@ -108,7 +108,7 @@ void main() {
 
     // Warm edge vignette + rounded corner fade
     vec2 edge = uv * (1.0 - uv);
-    float vig = clamp(pow(edge.x * edge.y * 18.0, 0.22), 0.0, 1.0);
+    float vig = clamp(pow(max(edge.x * edge.y * 18.0, 1e-5), 0.22), 0.0, 1.0);
     col *= mix(0.68, 1.06, vig);
 
     OUT_COLOR = vec4(col, 1.0) * colDiffuse * fragColor;
@@ -179,7 +179,7 @@ void main() {
 
     // Gentle reflective glass top-left highlight & recessed glass bezel shadow
     vec2 edge = uv * (1.0 - uv);
-    float recess = clamp(pow(edge.x * edge.y * 22.0, 0.18), 0.0, 1.0);
+    float recess = clamp(pow(max(edge.x * edge.y * 22.0, 1e-5), 0.18), 0.0, 1.0);
     col *= mix(0.76, 1.02, recess);
 
     OUT_COLOR = vec4(col, 1.0) * colDiffuse * fragColor;
@@ -333,7 +333,7 @@ void main() {
         texel.rgb *= 0.92;
         // Subtle theatrical vignette baked smoothly AFTER palette mapping (no shade banding!)
         vec2 edge = fragTexCoord * (1.0 - fragTexCoord);
-        float vig = clamp(pow(edge.x * edge.y * 16.0, 0.20), 0.0, 1.0);
+        float vig = clamp(pow(max(edge.x * edge.y * 16.0, 1e-5), 0.20), 0.0, 1.0);
         texel.rgb *= mix(0.80, 1.02, vig);
         texel.a = 1.0;
     } else {

@@ -10,6 +10,7 @@ static const char *fake_env(const char *key, void *ctx) {
     if (strcmp(key, "GIZLET_SAVE_DIR") == 0) return "/tmp/save";
     if (strcmp(key, "GIZLET_SWAP_AB") == 0) return "1";
     if (strcmp(key, "GIZLET_LANG") == 0) return "zh-CN";
+    if (strcmp(key, "GIZLET_FONT_DIR") == 0) return "/data/custom-fonts";
     return NULL;
 }
 
@@ -18,6 +19,7 @@ int main(void) {
     assert(strcmp(env.app_id, "io.gizlet.test-nes") == 0);
     assert(strcmp(env.swap_ab, "1") == 0);
     assert(strcmp(env.lang, "zh-CN") == 0);
+    assert(strcmp(env.font_dir, "/data/custom-fonts") == 0);
 
     ParsedCommand cmd;
     char err[256];

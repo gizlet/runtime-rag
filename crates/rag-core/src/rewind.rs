@@ -36,8 +36,8 @@ struct RewindEntry {
 }
 
 impl RewindEntry {
-    fn mem_bytes(&self) -> usize {
-        self.compressed.len() + self.thumb_rgb565.len() * 2 + std::mem::size_of::<Self>()
+    fn heap_bytes(&self) -> usize {
+        self.compressed.capacity() + self.thumb_rgb565.capacity() * std::mem::size_of::<u16>()
     }
 }
 
@@ -54,7 +54,7 @@ pub struct RewindBuffer {
     entries: VecDeque<RewindEntry>,
     prev_raw: Vec<u8>,
     scratch_xor: Vec<u8>,
-    used_bytes: usize,
+    entries_heap_bytes: usize,
     max_bytes: usize,
     since_keyframe: usize,
     frame_countdown: u32,
@@ -74,7 +74,7 @@ impl RewindBuffer {
             entries: VecDeque::new(),
             prev_raw: Vec::new(),
             scratch_xor: Vec::new(),
-            used_bytes: 0,
+            entries_heap_bytes: 0,
             max_bytes,
             since_keyframe: 0,
             frame_countdown: 0,
@@ -85,8 +85,12 @@ impl RewindBuffer {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.entries.shrink_to_fit();
         self.prev_raw.clear();
-        self.used_bytes = 0;
+        self.prev_raw.shrink_to_fit();
+        self.scratch_xor.clear();
+        self.scratch_xor.shrink_to_fit();
+        self.entries_heap_bytes = 0;
         self.since_keyframe = 0;
         self.frame_countdown = 0;
     }
@@ -99,8 +103,13 @@ impl RewindBuffer {
         self.entries.is_empty()
     }
 
+    /// Total heap bytes currently retained by the rewind ring, including stored
+    /// entries' capacities, deque backing storage, and XOR/previous working buffers.
     pub fn used_bytes(&self) -> usize {
-        self.used_bytes
+        self.entries_heap_bytes
+            .saturating_add(self.entries.capacity().saturating_mul(std::mem::size_of::<RewindEntry>()))
+            .saturating_add(self.prev_raw.capacity())
+            .saturating_add(self.scratch_xor.capacity())
     }
 
     pub fn max_bytes(&self) -> usize {
@@ -130,6 +139,7 @@ impl RewindBuffer {
     }
 
     /// Push a serialized state + current RGBA8888 video frame into the ring buffer.
+    /// Rejects snapshots that cannot fit within `self.max_bytes` (including working buffers).
     pub fn push_snapshot(
         &mut self,
         frame_index: u64,
@@ -143,31 +153,70 @@ impl RewindBuffer {
         }
         self.latest_frame = frame_index;
 
+        // Hard pre-check: working buffers (`prev_raw`, plus `scratch_xor` on delta frames)
+        // + 1 thumbnail + 1 deque slot must fit inside `max_bytes`.
+        let min_needed = raw_state
+            .len()
+            .saturating_add(THUMB_BYTES)
+            .saturating_add(std::mem::size_of::<RewindEntry>());
+        if min_needed > self.max_bytes {
+            return;
+        }
+
         let force_keyframe = self.entries.is_empty()
             || self.prev_raw.len() != raw_state.len()
-            || self.since_keyframe >= KEYFRAME_STRIDE;
+            || self.since_keyframe >= KEYFRAME_STRIDE
+            || raw_state.len().saturating_mul(2).saturating_add(THUMB_BYTES) > self.max_bytes;
 
-        let compressed = if force_keyframe {
-            self.since_keyframe = 1;
+        let mut compressed = if force_keyframe {
             lz4_flex::compress_prepend_size(raw_state)
         } else {
-            self.since_keyframe += 1;
-            self.scratch_xor.resize(raw_state.len(), 0);
-            for ((dst, &cur), &prev) in self
-                .scratch_xor
-                .iter_mut()
-                .zip(raw_state.iter())
-                .zip(self.prev_raw.iter())
-            {
-                *dst = cur ^ prev;
+            self.scratch_xor.clear();
+            self.scratch_xor.reserve_exact(raw_state.len());
+            for (&cur, &prev) in raw_state.iter().zip(self.prev_raw.iter()) {
+                self.scratch_xor.push(cur ^ prev);
             }
+            self.scratch_xor.shrink_to_fit();
             lz4_flex::compress_prepend_size(&self.scratch_xor)
         };
+        compressed.shrink_to_fit();
 
+        let mut thumb_rgb565 = downscale_rgba_to_rgb565(frame_rgba, frame_w, frame_h);
+        thumb_rgb565.shrink_to_fit();
+
+        let entry_heap =
+            compressed.capacity() + thumb_rgb565.capacity() * std::mem::size_of::<u16>();
+        let working_after_push = raw_state.len()
+            + if force_keyframe {
+                0
+            } else {
+                self.scratch_xor.capacity()
+            };
+        let min_total_for_entry = entry_heap
+            .saturating_add(working_after_push)
+            .saturating_add(std::mem::size_of::<RewindEntry>());
+        if min_total_for_entry > self.max_bytes {
+            // Even as the sole entry (or with delta working buffer), this snapshot exceeds the cap.
+            if !force_keyframe {
+                self.scratch_xor.clear();
+                self.scratch_xor.shrink_to_fit();
+            }
+            return;
+        }
+
+        // Update prev_raw with tight capacity; on keyframes release scratch_xor if not needed.
         self.prev_raw.clear();
+        self.prev_raw.shrink_to_fit();
+        self.prev_raw.reserve_exact(raw_state.len());
         self.prev_raw.extend_from_slice(raw_state);
-
-        let thumb_rgb565 = downscale_rgba_to_rgb565(frame_rgba, frame_w, frame_h);
+        self.prev_raw.shrink_to_fit();
+        if force_keyframe {
+            self.scratch_xor.clear();
+            self.scratch_xor.shrink_to_fit();
+            self.since_keyframe = 1;
+        } else {
+            self.since_keyframe += 1;
+        }
 
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
@@ -179,35 +228,40 @@ impl RewindBuffer {
             compressed,
             thumb_rgb565,
         };
-        let entry_bytes = entry.mem_bytes();
-        self.used_bytes += entry_bytes;
+        self.entries_heap_bytes += entry.heap_bytes();
         self.entries.push_back(entry);
 
-        // Enforce hard 32 MiB cap by dropping oldest whole keyframe group(s) so
-        // the new front is always a valid keyframe!
-        while self.used_bytes > self.max_bytes && self.entries.len() > 1 {
+        // Enforce hard memory cap across entries, deque storage, and working buffers
+        // by dropping oldest whole keyframe group(s) so the front is always a valid keyframe.
+        while self.used_bytes() > self.max_bytes && !self.entries.is_empty() {
             self.evict_oldest_group();
+            self.entries.shrink_to_fit();
+        }
+        // If even after emptying all entries working buffers exceed the cap, drop them too.
+        if self.used_bytes() > self.max_bytes {
+            self.clear();
         }
     }
 
     fn evict_oldest_group(&mut self) {
         if let Some(first) = self.entries.pop_front() {
-            self.used_bytes = self.used_bytes.saturating_sub(first.mem_bytes());
+            self.entries_heap_bytes = self.entries_heap_bytes.saturating_sub(first.heap_bytes());
         }
         // Drop dependent XOR deltas until the next standalone keyframe reaches the front.
         while let Some(front) = self.entries.front() {
-            if front.is_keyframe || self.entries.len() <= 1 {
+            if front.is_keyframe {
                 break;
             }
             if let Some(e) = self.entries.pop_front() {
-                self.used_bytes = self.used_bytes.saturating_sub(e.mem_bytes());
+                self.entries_heap_bytes = self.entries_heap_bytes.saturating_sub(e.heap_bytes());
             }
         }
-        if let Some(front) = self.entries.front() {
-            if !front.is_keyframe {
-                // Single orphaned delta (shouldn't happen unless max_bytes < 1 entry): clear.
-                self.clear();
-            }
+        if self.entries.is_empty() {
+            self.prev_raw.clear();
+            self.prev_raw.shrink_to_fit();
+            self.scratch_xor.clear();
+            self.scratch_xor.shrink_to_fit();
+            self.since_keyframe = 0;
         }
     }
 
@@ -247,11 +301,15 @@ impl RewindBuffer {
         }
         while self.entries.len() > index + 1 {
             if let Some(e) = self.entries.pop_back() {
-                self.used_bytes = self.used_bytes.saturating_sub(e.mem_bytes());
+                self.entries_heap_bytes = self.entries_heap_bytes.saturating_sub(e.heap_bytes());
             }
         }
+        self.entries.shrink_to_fit();
         self.prev_raw.clear();
+        self.prev_raw.shrink_to_fit();
+        self.prev_raw.reserve_exact(restored_state.len());
         self.prev_raw.extend_from_slice(restored_state);
+        self.prev_raw.shrink_to_fit();
         self.since_keyframe = self
             .entries
             .iter()
@@ -366,5 +424,33 @@ mod tests {
         let mut thumb = Vec::new();
         assert!(rb.thumbnail_rgba(0, &mut thumb));
         assert_eq!(thumb.len(), THUMB_WIDTH * THUMB_HEIGHT * 4);
+    }
+
+    #[test]
+    fn hard_memory_cap_rejects_oversized_and_budgets_working_buffers() {
+        let mut rb = RewindBuffer::new(32 * 1024);
+        let frame_rgba = vec![64u8; 160 * 144 * 4];
+        // A 40 KiB incompressible snapshot cannot fit inside a 32 KiB hard budget.
+        let huge: Vec<u8> = (0..40 * 1024).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+        rb.push_snapshot(30, &huge, &frame_rgba, 160, 144);
+        assert!(rb.is_empty(), "oversized snapshot must be rejected");
+        assert!(rb.used_bytes() <= rb.max_bytes());
+
+        // Push normal snapshots into a 256 KiB cap and assert retained capacity accounting matches.
+        let mut rb2 = RewindBuffer::new(256 * 1024);
+        let st = vec![0x5Au8; 16 * 1024];
+        for i in 0..20u64 {
+            rb2.push_snapshot(i * 30, &st, &frame_rgba, 160, 144);
+            let actual_retained: usize = rb2
+                .entries
+                .iter()
+                .map(|e| e.compressed.capacity() + e.thumb_rgb565.capacity() * 2)
+                .sum::<usize>()
+                + rb2.entries.capacity() * std::mem::size_of::<RewindEntry>()
+                + rb2.prev_raw.capacity()
+                + rb2.scratch_xor.capacity();
+            assert_eq!(rb2.used_bytes(), actual_retained);
+            assert!(rb2.used_bytes() <= rb2.max_bytes());
+        }
     }
 }

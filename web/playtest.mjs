@@ -44,19 +44,39 @@ const server = createServer(async (req, res) => {
 
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const browser = await chromium.launch({
-  args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  args: [
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader",
+    "--disable-dev-shm-usage",
+  ],
 });
 
 try {
   const page = await browser.newPage({ viewport: { width: 560, height: 700 }, deviceScaleFactor: 1 });
   const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("crash", () => {
+    console.error("[playtest] Renderer crashed!");
+  });
+  page.on("pageerror", (e) => {
+    console.error(`[playtest] pageerror: ${e.stack || e.message}`);
+    errors.push(e.message);
+  });
+  page.on("requestfailed", (req) => {
+    console.error(`[playtest] requestfailed: ${req.url()} (${req.failure()?.errorText})`);
+  });
   page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
+    const t = m.type();
+    if (t === "error") {
+      console.error(`[playtest] console.error: ${m.text()}`);
+      errors.push(m.text());
+    } else if (t === "warning") {
+      console.error(`[playtest] console.warn: ${m.text()}`);
+    }
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/rag/`);
   await page.locator('canvas[data-rag-ready="true"]').waitFor({ timeout: 60_000 });
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(1000);
 
   const info = await page.evaluate(() => {
     const c = document.querySelector("canvas");
@@ -71,10 +91,26 @@ try {
   if (info.ready !== "true" || !info.core || info.w < 100 || info.h < 100) {
     throw Error(`Unexpected RAG web canvas state: ${JSON.stringify(info)}`);
   }
+
+  // Reload the page to verify pagehide checkpoint persists auto.state across browser reloads!
+  await page.reload();
+  await page.locator('canvas[data-rag-ready="true"]').waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(500);
+
+  const savedKeys = await page.evaluate(() => {
+    const raw = localStorage.getItem("io.gizlet.rag.save.v1");
+    return raw ? Object.keys(JSON.parse(raw)) : [];
+  });
+  if (!savedKeys.includes("/save/states/auto.state")) {
+    throw Error(`Browser reload did not persist /save/states/auto.state (got: ${JSON.stringify(savedKeys)})`);
+  }
+
   if (errors.length > 0) {
     throw Error(`Browser console/page errors: ${errors.join("; ")}`);
   }
-  console.log(`Playwright WebGL2 OK: core=${info.core} mode=${info.mode} canvas=${info.w}x${info.h}`);
+  console.log(
+    `Playwright WebGL2 OK: core=${info.core} mode=${info.mode} canvas=${info.w}x${info.h} auto_resume=persisted`
+  );
 } finally {
   await browser.close();
   server.close();

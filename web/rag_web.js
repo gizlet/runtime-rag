@@ -44,8 +44,9 @@ addToLibrary({
             if (name === "screenshots" || name === "replays") continue;
             collect(full);
           } else {
+            if (name.endsWith(".png")) continue;
             const bytes = FS.readFile(full);
-            if (bytes.length > 512 * 1024) continue;
+            if (bytes.length > 1024 * 1024) continue;
             let bin = "";
             for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
             bundle[full] = btoa(bin);

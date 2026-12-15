@@ -403,7 +403,7 @@
  #ifdef M_CORE_GBA
 --- a/src/gba/renderers/video-software.c
 +++ b/src/gba/renderers/video-software.c
-@@ -12,6 +12,138 @@
+@@ -12,6 +12,316 @@
  
  #include <mgba-util/memory.h>
  
@@ -454,27 +454,6 @@
 +		}
 +		return;
 +	}
-+	gizlet_gba_line_fallback[y] = 0;
-+
-+	uint32_t bd = gizlet_gba_px_to_rgba(r->normalPalette[0]);
-+	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
-+		gizlet_gba_backdrop[rowOff + x] = bd;
-+		for (int p = 0; p < 4; ++p) {
-+			gizlet_gba_spr_buf[p][rowOff + x] = 0u;
-+		}
-+		uint32_t sp = r->spriteLayer[x];
-+		if (!(sp & FLAG_IS_BACKGROUND)) {
-+			unsigned sprio = (sp & FLAG_PRIORITY) >> OFFSET_PRIORITY;
-+			if (sprio < 4) {
-+				uint32_t sc = gizlet_gba_px_to_rgba(sp);
-+				if (r->blendEffect == BLEND_ALPHA && (sp & FLAG_TARGET_1) && r->blda < 16) {
-+					uint32_t sa = (uint32_t)((r->blda * 255u) / 16u);
-+					sc = (sc & 0x00FFFFFFu) | (sa << 24);
-+				}
-+				gizlet_gba_spr_buf[sprio][rowOff + x] = sc;
-+			}
-+		}
-+	}
 +
 +	uint32_t savedRow[GBA_VIDEO_HORIZONTAL_PIXELS];
 +	memcpy(savedRow, r->row, sizeof(savedRow));
@@ -483,14 +462,71 @@
 +	struct WindowControl savedWin = r->currentWindow;
 +	bool savedForceT1 = r->forceTarget1;
 +
++	/* Per-pixel window blend-enable mask & uniformity checks. */
++	uint8_t winBlend[GBA_VIDEO_HORIZONTAL_PIXELS];
++	int winBlendAll = 1;
++	int winBlendNone = 1;
++	int wx = 0;
++	for (int w = 0; w < r->nWindows; ++w) {
++		int en = GBAWindowControlIsBlendEnable(r->windows[w].control.packed) ? 1 : 0;
++		int endX = r->windows[w].endX;
++		if (endX > GBA_VIDEO_HORIZONTAL_PIXELS) {
++			endX = GBA_VIDEO_HORIZONTAL_PIXELS;
++		}
++		if (en) {
++			winBlendNone = 0;
++		} else {
++			winBlendAll = 0;
++		}
++		for (; wx < endX; ++wx) {
++			winBlend[wx] = (uint8_t)en;
++		}
++	}
++	for (; wx < GBA_VIDEO_HORIZONTAL_PIXELS; ++wx) {
++		winBlend[wx] = 1;
++		winBlendNone = 0;
++	}
++	bool objwinEn = GBARegisterDISPCNTIsObjwinEnable(r->dispcnt);
++	int objwinBlend = GBAWindowControlIsBlendEnable(r->objwin.packed) ? 1 : 0;
++
++	/* Handle BRIGHTEN / DARKEN (BLDY) and OBJWIN masking: fall back to exact 2D when
++	 * semi-transparent sprites or non-uniform window blend masks interact with BLDY/ALPHA. */
++	uint32_t bd;
++	if ((r->blendEffect == BLEND_BRIGHTEN || r->blendEffect == BLEND_DARKEN) && r->bldy > 0) {
++		if (r->forceTarget1 || (!winBlendAll && !winBlendNone) ||
++		    (objwinEn && ((winBlendAll && !objwinBlend) || (winBlendNone && objwinBlend)))) {
++			goto fallback_line;
++		}
++		bd = gizlet_gba_px_to_rgba((r->target1Bd && winBlendAll) ? r->variantPalette[0] : r->normalPalette[0]);
++	} else {
++		bd = gizlet_gba_px_to_rgba(r->normalPalette[0]);
++	}
++	if (objwinEn && (r->blendEffect == BLEND_ALPHA || r->forceTarget1)) {
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			if (winBlend[x] != (uint8_t)objwinBlend) {
++				goto fallback_line;
++			}
++		}
++	}
++
++	uint32_t bgRgb[4][GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t bgPresent[4][GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t bgWantAlpha[4][GBA_VIDEO_HORIZONTAL_PIXELS];
++	int bgActive[4] = {0, 0, 0, 0};
++	int bgPrio[4] = {4, 4, 4, 4};
++
 +	for (int b = 0; b < 4; ++b) {
 +		bool canDraw = !r->d.disableBG[b] && r->bg[b].enabled == ENABLED_MAX && (mode == 0 || b < 3);
 +		if (!canDraw) {
 +			gizlet_gba_bg_prio[b][y] = 0xFFu;
 +			gizlet_gba_bg_alpha[b][y] = 0xFFu;
++			memset(bgPresent[b], 0, sizeof(bgPresent[b]));
++			memset(bgWantAlpha[b], 0, sizeof(bgWantAlpha[b]));
 +			memset(&gizlet_gba_bg_buf[b][rowOff], 0, GBA_VIDEO_HORIZONTAL_PIXELS * sizeof(uint32_t));
 +			continue;
 +		}
++		bgActive[b] = 1;
++		bgPrio[b] = (int)r->bg[b].priority;
 +		gizlet_gba_bg_prio[b][y] = (uint8_t)r->bg[b].priority;
 +		if (y == 80) {
 +			gizlet_gba_bg_x[b] = r->bg[b].x;
@@ -506,7 +542,7 @@
 +			r->end = r->windows[w].endX;
 +			r->currentWindow = r->windows[w].control;
 +			if (!((r->currentWindow.packed >> b) & 1) &&
-+			    !(GBARegisterDISPCNTIsObjwinEnable(r->dispcnt) && ((r->objwin.packed >> b) & 1))) {
++			    !(objwinEn && ((r->objwin.packed >> b) & 1))) {
 +				continue;
 +			}
 +			if (mode == 0 || b < 2) {
@@ -515,19 +551,149 @@
 +				GBAVideoSoftwareRendererDrawBackgroundMode2(r, &r->bg[2], y);
 +			}
 +		}
-+		uint32_t bgAlpha = 0xFFu;
-+		if (r->blendEffect == BLEND_ALPHA && r->bg[b].target1 && r->blda < 16) {
-+			bgAlpha = (uint32_t)((r->blda * 255u) / 16u);
-+		}
-+		gizlet_gba_bg_alpha[b][y] = (uint8_t)bgAlpha;
-+		uint32_t alphaMask = (bgAlpha << 24);
++		int bgT1Alpha = (r->blendEffect == BLEND_ALPHA && r->bg[b].target1) ? 1 : 0;
 +		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
 +			uint32_t px = r->row[x];
 +			if ((px & FLAG_UNWRITTEN) != FLAG_UNWRITTEN) {
-+				gizlet_gba_bg_buf[b][rowOff + x] = (gizlet_gba_px_to_rgba(px) & 0x00FFFFFFu) | alphaMask;
++				bgPresent[b][x] = 1;
++				bgRgb[b][x] = gizlet_gba_px_to_rgba(px);
++				bgWantAlpha[b][x] = (uint8_t)(bgT1Alpha && winBlend[x]);
++			} else {
++				bgPresent[b][x] = 0;
++				bgRgb[b][x] = 0u;
++				bgWantAlpha[b][x] = 0;
++			}
++		}
++	}
++
++	/* Inspect sprites: FLAG_TARGET_1 is set by mGBA both for BLEND_ALPHA + target1Obj
++	 * AND for OBJ_MODE_SEMITRANSPARENT sprites (even when blendEffect == BLEND_NONE). */
++	uint32_t sprRgb[GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t sprPrio[GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t sprPresent[GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t sprWantAlpha[GBA_VIDEO_HORIZONTAL_PIXELS];
++	int anyAlphaPx = 0;
++	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++		uint32_t sp = r->spriteLayer[x];
++		if (!(sp & FLAG_IS_BACKGROUND)) {
++			unsigned p = (sp & FLAG_PRIORITY) >> OFFSET_PRIORITY;
++			if (p < 4) {
++				sprPresent[x] = 1;
++				sprPrio[x] = (uint8_t)p;
++				sprRgb[x] = gizlet_gba_px_to_rgba(sp);
++				sprWantAlpha[x] = (sp & FLAG_TARGET_1) ? 1 : 0;
++				if (sprWantAlpha[x]) {
++					anyAlphaPx = 1;
++				}
++			} else {
++				sprPresent[x] = 0;
++				sprPrio[x] = 4;
++				sprRgb[x] = 0u;
++				sprWantAlpha[x] = 0;
++			}
++		} else {
++			sprPresent[x] = 0;
++			sprPrio[x] = 4;
++			sprRgb[x] = 0u;
++			sprWantAlpha[x] = 0;
++		}
++		for (int b = 0; b < 4; ++b) {
++			if (bgWantAlpha[b][x]) {
++				anyAlphaPx = 1;
++			}
++		}
++	}
++
++	/* Standard source-over alpha blending matches GBA hardware `(top*blda + bottom*bldb)/16`
++	 * strictly when:
++	 *  - `(blda == 16 && bldb == 0)` (opaque identity), OR
++	 *  - `(blda + bldb == 16)` AND every Target-1 pixel blends directly over a Target-2
++	 *    layer with no stacked Target-1 alpha chaining.
++	 * Any other GBA blend configuration (e.g. 8/0 darken, 16/16 additive, or non-Target-2
++	 * destination) falls back to mGBA's exact hardware-composited 2D scanline. */
++	int applyAlpha = 0;
++	uint32_t alphaMask = 0xFF000000u;
++	uint8_t alphaByte = 0xFFu;
++	if (anyAlphaPx && !(r->blda == 16 && r->bldb == 0)) {
++		if ((unsigned)(r->blda + r->bldb) != 16u) {
++			goto fallback_line;
++		}
++		applyAlpha = 1;
++		alphaByte = (uint8_t)((r->blda * 255u + 8u) / 16u);
++		alphaMask = ((uint32_t)alphaByte) << 24;
++	}
++
++	int bgHadAlpha[4] = {0, 0, 0, 0};
++	if (applyAlpha) {
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			/* Build front-to-back active layer stack at x in exact GBA hardware priority order. */
++			struct {
++				int want_alpha;
++				int is_target2;
++			} stack[6];
++			int n = 0;
++			for (int p = 0; p < 4; ++p) {
++				if (sprPresent[x] && sprPrio[x] == (uint8_t)p) {
++					stack[n].want_alpha = sprWantAlpha[x];
++					stack[n].is_target2 = r->target2Obj ? 1 : 0;
++					n++;
++				}
++				for (int b = 0; b < 4; ++b) {
++					if (bgActive[b] && bgPrio[b] == p && bgPresent[b][x]) {
++						stack[n].want_alpha = bgWantAlpha[b][x];
++						stack[n].is_target2 = r->bg[b].target2 ? 1 : 0;
++						n++;
++					}
++				}
++			}
++			stack[n].want_alpha = 0;
++			stack[n].is_target2 = r->target2Bd ? 1 : 0;
++			n++;
++
++			int seenAlpha = 0;
++			for (int k = 0; k + 1 < n; ++k) {
++				if (stack[k].want_alpha) {
++					if (seenAlpha || !stack[k + 1].is_target2) {
++						goto fallback_line;
++					}
++					seenAlpha = 1;
++				}
++			}
++		}
++	}
++
++	gizlet_gba_line_fallback[y] = 0;
++	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++		gizlet_gba_backdrop[rowOff + x] = bd;
++		for (int p = 0; p < 4; ++p) {
++			gizlet_gba_spr_buf[p][rowOff + x] = 0u;
++		}
++		if (sprPresent[x]) {
++			uint32_t sc = sprRgb[x];
++			if (applyAlpha && sprWantAlpha[x]) {
++				sc = (sc & 0x00FFFFFFu) | alphaMask;
++			}
++			gizlet_gba_spr_buf[sprPrio[x]][rowOff + x] = sc;
++		}
++		for (int b = 0; b < 4; ++b) {
++			if (!bgActive[b]) {
++				continue;
++			}
++			if (bgPresent[b][x]) {
++				uint32_t c = bgRgb[b][x];
++				if (applyAlpha && bgWantAlpha[b][x]) {
++					c = (c & 0x00FFFFFFu) | alphaMask;
++					bgHadAlpha[b] = 1;
++				}
++				gizlet_gba_bg_buf[b][rowOff + x] = c;
 +			} else {
 +				gizlet_gba_bg_buf[b][rowOff + x] = 0u;
 +			}
++		}
++	}
++	for (int b = 0; b < 4; ++b) {
++		if (bgActive[b]) {
++			gizlet_gba_bg_alpha[b][y] = bgHadAlpha[b] ? alphaByte : 0xFFu;
 +		}
 +	}
 +
@@ -536,30 +702,43 @@
 +	r->end = savedEnd;
 +	r->currentWindow = savedWin;
 +	r->forceTarget1 = savedForceT1;
++	return;
++
++fallback_line:
++	memcpy(r->row, savedRow, sizeof(savedRow));
++	r->start = savedStart;
++	r->end = savedEnd;
++	r->currentWindow = savedWin;
++	r->forceTarget1 = savedForceT1;
++	gizlet_gba_line_fallback[y] = 1;
++	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++		gizlet_gba_backdrop[rowOff + x] = gizlet_gba_px_to_rgba(savedRow[x]);
++	}
 +}
 +#endif
 +
  #define DIRTY_SCANLINE(R, Y) R->scanlineDirty[Y >> 5] |= (1U << (Y & 0x1F))
  #define CLEAN_SCANLINE(R, Y) R->scanlineDirty[Y >> 5] &= ~(1U << (Y & 0x1F))
  
-@@ -533,6 +665,13 @@
- 	softwareRenderer->cache[y].scale[1][0] = softwareRenderer->bg[3].sx;
+@@ -534,6 +844,13 @@
  	softwareRenderer->cache[y].scale[1][1] = softwareRenderer->bg[3].sy;
  
-+	if (!dirty) {
+ 	if (!dirty) {
 +#ifdef __LIBRETRO__
 +		if (gizlet_gba_layers_enabled && gizlet_gba_force_dirty) {
 +			dirty = true;
 +		}
 +#endif
 +	}
- 	if (!dirty) {
++	if (!dirty) {
  		if (GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) != 0) {
  			if (softwareRenderer->bg[2].enabled == ENABLED_MAX) {
-@@ -555,6 +694,25 @@
+ 				softwareRenderer->bg[2].sx += softwareRenderer->bg[2].dmx;
+@@ -554,7 +871,26 @@
+ 		int x;
  		for (x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
  			row[x] = M_COLOR_WHITE;
- 		}
++		}
 +#ifdef __LIBRETRO__
 +		if (gizlet_gba_layers_enabled) {
 +			int rowOff = y * GBA_VIDEO_HORIZONTAL_PIXELS;
@@ -577,15 +756,16 @@
 +					gizlet_gba_bg_buf[b][rowOff + x] = 0u;
 +				}
 +			}
-+		}
+ 		}
 +#endif
  		return;
  	}
  
-@@ -648,6 +806,15 @@
+@@ -647,6 +983,15 @@
+ 	}
  
  	GBAVideoSoftwareRendererPostprocessBuffer(softwareRenderer);
- 
++
 +#ifdef __LIBRETRO__
 +	if (gizlet_gba_layers_enabled) {
 +		gizlet_gba_capture_scanline(softwareRenderer, y);
@@ -594,7 +774,6 @@
 +		}
 +	}
 +#endif
-+
+ 
  	if (GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) != 0) {
  		if (softwareRenderer->bg[2].enabled == ENABLED_MAX) {
- 			softwareRenderer->bg[2].sx += softwareRenderer->bg[2].dmx;
