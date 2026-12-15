@@ -65,7 +65,7 @@ if(NESTOPIA_SRC_DIR AND EXISTS "${NESTOPIA_SRC_DIR}/libretro/libretro.cpp")
             $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++98 -fno-rtti>
         )
     else()
-        target_compile_options(nestopia_libretro PRIVATE /O2 /wd4244 /wd4267 /wd4996 /wd4146)
+        target_compile_options(nestopia_libretro PRIVATE /O2 /utf-8 /wd4244 /wd4267 /wd4996 /wd4146 /wd4566)
     endif()
     if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT RAG_CORE_STATIC)
         target_link_options(nestopia_libretro PRIVATE
@@ -164,7 +164,7 @@ if(GAMBATTE_SRC_DIR AND EXISTS "${GAMBATTE_SRC_DIR}/libgambatte/libretro/libretr
             $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++98 -fno-exceptions -fno-rtti>
         )
     else()
-        target_compile_options(gambatte_libretro PRIVATE /O2 /wd4244 /wd4267 /wd4996 /wd4146)
+        target_compile_options(gambatte_libretro PRIVATE /O2 /utf-8 /wd4244 /wd4267 /wd4996 /wd4146 /wd4566)
     endif()
     if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT RAG_CORE_STATIC)
         target_link_options(gambatte_libretro PRIVATE

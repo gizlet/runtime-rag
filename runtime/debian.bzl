@@ -54,11 +54,31 @@ rag_arm64_bin = repository_rule(
     local = True,
 )
 
+def _raylib_src_impl(ctx):
+    ctx.download(
+        url = [
+            "https://codeload.github.com/raysan5/raylib/tar.gz/dbc56a87da87d973a9c5baa4e7438a9d20121d28",
+            "https://github.com/raysan5/raylib/archive/dbc56a87da87d973a9c5baa4e7438a9d20121d28.tar.gz",
+        ],
+        output = "raylib-6.0.tar.gz",
+        sha256 = "81b06ce7c19cf3b634b0271c23c361ba6ad8bf45fb8b036abbfeb4260ec1e126",
+    )
+    ctx.file("BUILD.bazel", """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["raylib-6.0.tar.gz"])
+""")
+
+raylib_src = repository_rule(
+    implementation = _raylib_src_impl,
+)
+
 def _rag_deps_impl(module_ctx):
     debian_packages(name = "bookworm", bootstrap = True, lock = Label("//runtime:bookworm_packages.lock.json"))
     debian_packages(name = "forky_build", lock = Label("//runtime:build_packages.lock.json"))
     debian_packages(name = "forky_test", lock = Label("//runtime:test_packages.lock.json"))
     core_sources(name = "core_sources", lock = Label("//:cores/cores.lock.json"))
+    raylib_src(name = "raylib_src")
     rag_arm64_bin(name = "rag_arm64_bin")
     return module_ctx.extension_metadata(reproducible = True)
 

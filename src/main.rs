@@ -22,7 +22,9 @@ use rayui::platform::fonts::Fonts;
 use rayui::theme::Theme;
 use std::collections::VecDeque;
 use std::ffi::{c_void, CString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(target_os = "emscripten"))]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const KMS: bool = cfg!(feature = "gizlet-os");
@@ -193,7 +195,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         #[cfg(target_os = "emscripten")]
         {
             return Ok(Some(CliOpts {
-                rom_path: PathBuf::from("/rom.bin"),
+                rom_path: PathBuf::from("/rom/rom.bin"),
                 core_override: None,
                 cores_dir: None,
                 save_dir: Some(PathBuf::from("/save")),
@@ -848,7 +850,7 @@ impl RagApp {
                     PlayMode::Paused
                 }
                 PlayMode::Replay => {
-                    self.session.takeover_replay();
+                    self.session.cancel_replay();
                     PlayMode::Paused
                 }
                 PlayMode::Live => PlayMode::Paused,
@@ -952,7 +954,7 @@ impl RagApp {
                         now,
                     );
                 } else if self.controls.pressed(GButton::B) {
-                    self.session.takeover_replay();
+                    self.session.cancel_replay();
                 } else if self.controls.pressed(GButton::X) {
                     if let Some(pb) = self.session.replay_play.as_mut() {
                         pb.speed = if pb.speed < 0.75 { 1.0 } else { 0.5 };

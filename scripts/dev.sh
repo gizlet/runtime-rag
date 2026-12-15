@@ -56,7 +56,7 @@ case ${1:-} in
     test)
         for script in scripts/dev.sh scripts/ci.sh \
             scripts/pack-web-rom.sh scripts/zig-cc \
-            runtime/build_sysroot.sh runtime/build_launcher.sh runtime/build_cores.sh runtime/build_runtime.sh \
+            runtime/build_sysroot.sh runtime/build_raylib.sh runtime/build_launcher.sh runtime/build_cores.sh runtime/build_runtime.sh \
             tests/smoke.sh tests/host_smoke.sh; do
             sh -n "$script"
         done

@@ -1,5 +1,5 @@
 load("@gizlet_os//devops/bazel/debian:defs.bzl", "debian_rootfs")
-load(":defs.bzl", "rag_cores", "rag_launcher", "rag_runtime")
+load(":defs.bzl", "rag_cores", "rag_launcher", "rag_raylib", "rag_runtime")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -10,9 +10,12 @@ exports_files([
     "test_packages.lock.json",
 ])
 
-alias(
+rag_raylib(
     name = "raylib",
-    actual = "@gizlet_os//runtime:raylib",
+    archive = "@raylib_src//:raylib-6.0.tar.gz",
+    build_debs = "@forky_build//:debs",
+    out = "libraylib.so",
+    root = ":build-root",
 )
 
 debian_rootfs(

@@ -9,7 +9,9 @@ use crate::rewind::RewindBuffer;
 use crate::rom::LoadedRom;
 use crate::saves::{now_unix, GameMeta, RagConfig, SaveStore};
 use crate::wsola::{StereoResampler, WsolaStretcher, OUTPUT_SAMPLE_RATE};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(target_os = "emscripten"))]
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayMode {
@@ -71,6 +73,52 @@ pub fn process_audio_stream(
     wsola.process(resampled_scratch, speed, out);
 }
 
+/// Saved live emulator snapshot held while viewing a non-destructive historical mode
+/// (Highlight Replay or Rewind Timeline scrub) so cancel/exit never commits a rollback.
+#[derive(Clone, Debug, Default)]
+pub struct LiveSnapshotGuard {
+    pub state: Option<Vec<u8>>,
+    pub sram: Option<Vec<u8>>,
+    pub video_rgba: Vec<u8>,
+    pub video_width: u32,
+    pub video_height: u32,
+}
+
+impl LiveSnapshotGuard {
+    pub fn capture(
+        state: Option<Vec<u8>>,
+        sram: Option<Vec<u8>>,
+        video: &VideoFrame,
+    ) -> Self {
+        Self {
+            state,
+            sram,
+            video_rgba: video.rgba.clone(),
+            video_width: video.width,
+            video_height: video.height,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.state.is_some() || self.sram.is_some()
+    }
+
+    pub fn take(&mut self) -> Option<Self> {
+        if !self.is_active() {
+            return None;
+        }
+        Some(std::mem::take(self))
+    }
+
+    pub fn clear(&mut self) {
+        self.state = None;
+        self.sram = None;
+        self.video_rgba.clear();
+        self.video_width = 0;
+        self.video_height = 0;
+    }
+}
+
 pub struct EmulatorSession {
     pub core_id: CoreId,
     pub rom: LoadedRom,
@@ -97,8 +145,9 @@ pub struct EmulatorSession {
     pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
-    /// Temporary state saved before entering RewindScrub so B cancels back to exact present.
-    scrub_saved_state: Option<Vec<u8>>,
+    /// Live snapshot saved before entering RewindScrub or Replay so cancel/shutdown never rolls back progress.
+    scrub_guard: LiveSnapshotGuard,
+    replay_guard: LiveSnapshotGuard,
     pub scrub_index: usize,
 }
 
@@ -212,7 +261,8 @@ impl EmulatorSession {
             pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
-            scrub_saved_state: None,
+            scrub_guard: LiveSnapshotGuard::default(),
+            replay_guard: LiveSnapshotGuard::default(),
             scrub_index: 0,
         })
     }
@@ -374,11 +424,8 @@ impl EmulatorSession {
             }
         }
         if finished {
-            // End of highlight replay: seamlessly return to live play at the end frame.
-            self.replay_play = None;
-            self.mode = PlayMode::Live;
-            self.pacer.reset();
-            self.wsola.reset();
+            // End of highlight replay: restore exact live state & SRAM and resume live play.
+            self.cancel_replay();
         }
     }
 
@@ -402,12 +449,31 @@ impl EmulatorSession {
         );
     }
 
+    fn restore_guard(&mut self, guard: LiveSnapshotGuard) {
+        if let Some(st) = guard.state {
+            let _ = self.core.unserialize(&st);
+        }
+        if let Some(sram) = guard.sram {
+            let _ = self.core.write_sram(&sram);
+        }
+        if !guard.video_rgba.is_empty() && guard.video_width > 0 && guard.video_height > 0 {
+            self.video.rgba = guard.video_rgba;
+            self.video.width = guard.video_width;
+            self.video.height = guard.video_height;
+            self.video.frame_seq = self.video.frame_seq.wrapping_add(1);
+        }
+    }
+
     /// Enter visual Rewind Timeline scrubbing mode.
     pub fn enter_rewind(&mut self) -> bool {
         if self.rewind.is_empty() {
             return false;
         }
-        self.scrub_saved_state = self.core.serialize();
+        self.scrub_guard = LiveSnapshotGuard::capture(
+            self.core.serialize(),
+            self.core.read_sram(),
+            &self.video,
+        );
         self.scrub_index = self.rewind.len() - 1;
         self.mode = PlayMode::RewindScrub;
         self.wsola.reset();
@@ -424,7 +490,7 @@ impl EmulatorSession {
         }
         self.rewind.truncate_after(self.scrub_index, &state);
         self.replay_rec.clear();
-        self.scrub_saved_state = None;
+        self.scrub_guard.clear();
         self.mode = PlayMode::Live;
         self.pacer.reset();
         self.wsola.reset();
@@ -437,8 +503,8 @@ impl EmulatorSession {
 
     /// Cancel rewind (press B on timeline) and return to exact present state.
     pub fn cancel_rewind(&mut self) {
-        if let Some(st) = self.scrub_saved_state.take() {
-            let _ = self.core.unserialize(&st);
+        if let Some(guard) = self.scrub_guard.take() {
+            self.restore_guard(guard);
         }
         self.mode = PlayMode::Live;
         self.pacer.reset();
@@ -451,6 +517,11 @@ impl EmulatorSession {
         let Some((mut pb, skip_inside)) = self.replay_rec.build_playback(window_frames, speed) else {
             return false;
         };
+        let live_guard = LiveSnapshotGuard::capture(
+            self.core.serialize(),
+            self.core.read_sram(),
+            &self.video,
+        );
         if !self.core.unserialize(&pb.keyframe_raw) {
             return false;
         }
@@ -460,6 +531,7 @@ impl EmulatorSession {
                 self.core.run_frame(inp, true, true);
             }
         }
+        self.replay_guard = live_guard;
         self.replay_play = Some(pb);
         self.mode = PlayMode::Replay;
         self.pacer.reset();
@@ -467,9 +539,21 @@ impl EmulatorSession {
         true
     }
 
+    /// Exit highlight replay without taking over, restoring the live progress captured before replay.
+    pub fn cancel_replay(&mut self) {
+        self.replay_play = None;
+        if let Some(guard) = self.replay_guard.take() {
+            self.restore_guard(guard);
+        }
+        self.mode = PlayMode::Live;
+        self.pacer.reset();
+        self.wsola.reset();
+    }
+
     /// Take over live control mid-replay (press A during highlight replay)!
     pub fn takeover_replay(&mut self) {
         self.replay_play = None;
+        self.replay_guard.clear();
         self.replay_rec.clear();
         self.mode = PlayMode::Live;
         self.pacer.reset();
@@ -515,6 +599,9 @@ impl EmulatorSession {
     }
 
     pub fn flush_sram_if_changed(&mut self) {
+        if matches!(self.mode, PlayMode::Replay | PlayMode::RewindScrub) {
+            return;
+        }
         if let Some(sram) = self.core.read_sram() {
             let h = fnv1a_64(&sram);
             if h != self.last_sram_hash {
@@ -525,8 +612,14 @@ impl EmulatorSession {
         }
     }
 
-    /// Graceful shutdown hook (exit or SIGTERM): persists SRAM, `auto.state`, `rag.json`, and `meta.json`.
+    /// Graceful shutdown hook (exit or SIGTERM): restores any pre-replay/pre-scrub live state
+    /// unless the player explicitly took over, then persists SRAM, `auto.state`, `rag.json`, and `meta.json`.
     pub fn shutdown_save(&mut self) {
+        match self.mode {
+            PlayMode::Replay => self.cancel_replay(),
+            PlayMode::RewindScrub => self.cancel_rewind(),
+            PlayMode::Live | PlayMode::Paused => {}
+        }
         self.flush_sram_if_changed();
         if self.config.auto_resume && self.frame_count > 0 {
             let _ = self.save_slot(0);
@@ -615,5 +708,32 @@ mod tests {
             out_stereo_frames >= 42_000 && out_stereo_frames <= 50_000,
             "3x fast-forward WSOLA should supply ~48000 stereo frames/sec, got {out_stereo_frames}"
         );
+    }
+
+    #[test]
+    fn live_snapshot_guard_restores_until_cleared_by_takeover() {
+        let vf = VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![42; 16],
+            frame_seq: 9,
+        };
+        let mut guard = LiveSnapshotGuard::capture(
+            Some(vec![1, 2, 3]),
+            Some(vec![9, 8]),
+            &vf,
+        );
+        assert!(guard.is_active());
+        // Shutdown / cancel takes back the preserved live snapshot.
+        let taken = guard.take().expect("must preserve live state before takeover");
+        assert_eq!(taken.state.as_deref(), Some(&[1, 2, 3][..]));
+        assert_eq!(taken.sram.as_deref(), Some(&[9, 8][..]));
+        assert_eq!(taken.video_rgba.len(), 16);
+        assert!(!guard.is_active());
+
+        // Explicit takeover clears the guard so shutdown persists the new position.
+        let mut guard2 = LiveSnapshotGuard::capture(Some(vec![4]), Some(vec![5]), &vf);
+        guard2.clear();
+        assert!(guard2.take().is_none());
     }
 }

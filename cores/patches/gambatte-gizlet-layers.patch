@@ -8,7 +8,7 @@
  #include <libretro_core_options.h>
  #include "gambatte_log.h"
  #include "blipper.h"
-@@ -53,6 +54,258 @@
+@@ -53,6 +54,259 @@
  static retro_input_state_t input_state_cb;
  static retro_audio_sample_batch_t audio_batch_cb;
  static retro_environment_t environ_cb;
@@ -80,7 +80,7 @@
 +
 +   if (is_win)
 +   {
-+      gizlet_gb_hud[idx] = (has_spr && !spr_behind) ? c_spr : c_bg;
++      gizlet_gb_hud[idx] = (has_spr && (!spr_behind || !bg_opaque)) ? c_spr : c_bg;
 +      return;
 +   }
 +
@@ -178,6 +178,7 @@
 +            uint32_t hpx = gizlet_gb_spr_front[idx];
 +            if (!hpx) hpx = gizlet_gb_bg_near[idx];
 +            if (!hpx) hpx = gizlet_gb_bg_mid[idx];
++            if (!hpx) hpx = gizlet_gb_spr_back[idx];
 +            if (!hpx && (y >= bot_hud_start || gizlet_gb_bg_far[idx] != playfield_bg0))
 +               hpx = gizlet_gb_bg_far[idx];
 +            gizlet_gb_hud[idx] = hpx;
@@ -267,7 +268,7 @@
  static gambatte::video_pixel_t* video_buf;
  #ifdef HAVE_NETWORK
  /* While linked the PPU draws into video_buf_draw, and a finished frame
-@@ -1908,6 +2161,7 @@
+@@ -1908,6 +2162,7 @@
     struct retro_vfs_interface_info vfs_iface_info;
     bool option_categories = false;
     environ_cb = cb;
@@ -275,7 +276,7 @@
  
     /* Set core options
      * An annoyance: retro_set_environment() can be called
-@@ -3383,6 +3637,8 @@
+@@ -3383,6 +3638,8 @@
      * file-scope so they can be reset in retro_load_game,
      * retro_reset, and retro_unserialize. */
  
@@ -284,7 +285,7 @@
     input_poll_cb();
     update_input_state();
  
-@@ -3433,6 +3689,8 @@
+@@ -3433,6 +3690,8 @@
     if (blend_frames)
        blend_frames();
  

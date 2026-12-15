@@ -20,12 +20,13 @@ target=wasm32-unknown-emscripten
 sysroot="$EMSDK/upstream/emscripten/cache/sysroot"
 export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
 export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
-export EMCC_CFLAGS="-sUSE_GLFW=3"
 
 # 1. Build all 3 patched static libretro archives (.a) via emcmake.
 wasm_cores="$project/build/wasm-cores"
 rm -rf "$wasm_cores"
 "$python" cores/build_cores.py --out "$wasm_cores" --target "$target"
+
+export EMCC_CFLAGS="-sUSE_GLFW=3"
 
 device_input=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "$python" -c \
     'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gizlet-device-input"))')

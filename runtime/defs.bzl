@@ -11,6 +11,41 @@ def _quote(value):
 def _guest_path(short_path):
     return "/in/" + ("external/" + short_path[3:] if short_path.startswith("../") else short_path)
 
+def _rag_raylib_impl(ctx):
+    out = ctx.outputs.out
+    inputs = {
+        ctx.file._script: "build_raylib.sh",
+        ctx.file._sysroot: "build_sysroot.sh",
+        ctx.file.archive: "raylib-6.0.tar.gz",
+    }
+    for deb in ctx.files.build_debs:
+        inputs[deb] = "debs/" + deb.basename
+    krun_action(
+        ctx,
+        root_disk = ctx.file.root,
+        inputs = inputs,
+        outputs = [out],
+        command = ["/bin/sh", "/in/build_raylib.sh", _package_path(ctx, out)],
+        env = _ENV,
+        cpus = 6,
+        mem = 4096,
+        mnemonic = "RagRaylib",
+        progress_message = "Compiling ARM64 DRM/GLES3 %{output}",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+rag_raylib = rule(
+    implementation = _rag_raylib_impl,
+    attrs = KRUN_ATTRS | {
+        "build_debs": attr.label(mandatory = True, allow_files = [".deb"]),
+        "archive": attr.label(mandatory = True, allow_single_file = True),
+        "out": attr.output(mandatory = True),
+        "root": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),
+        "_script": attr.label(default = ":build_raylib.sh", allow_single_file = True),
+        "_sysroot": attr.label(default = ":build_sysroot.sh", allow_single_file = True),
+    },
+)
+
 def _rag_cores_impl(ctx):
     out = ctx.outputs.out
     inputs = {

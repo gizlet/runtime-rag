@@ -260,6 +260,7 @@ def main() -> None:
             "-B", str(mgba_build),
             "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
             "-DBUILD_LIBRETRO=ON",
+            "-DSKIP_LIBRARY=ON",
             f"-DLIBRETRO_STATIC={'ON' if is_wasm else 'OFF'}",
             "-DBUILD_QT=OFF", "-DBUILD_SDL=OFF", "-DBUILD_PERF=OFF", "-DBUILD_PYTHON=OFF",
             "-DBUILD_TEST=OFF", "-DBUILD_SUITE=OFF", "-DBUILD_CINEMA=OFF", "-DBUILD_ROM_TEST=OFF",
@@ -272,6 +273,8 @@ def main() -> None:
         ] + common_cmake_flags
         if is_msvc:
             cfg.append("-DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON")
+        if is_wasm:
+            cfg += ["-DCMAKE_C_EXTENSIONS=ON", "-DCMAKE_C_FLAGS=-D_GNU_SOURCE"]
         run_cmd(cfg)
         bld = ["cmake", "--build", str(mgba_build), "--target", "mgba_libretro", "--parallel", str(args.jobs)]
         if is_msvc:

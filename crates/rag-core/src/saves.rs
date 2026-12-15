@@ -40,6 +40,17 @@ impl DisplayModeId {
         matches!(self, DisplayModeId::Hd2dStatic | DisplayModeId::Hd2dDynamic)
     }
 
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DisplayModeId::SharpPixel => "sharp-pixel",
+            DisplayModeId::LightCrt => "light-crt",
+            DisplayModeId::GbMicroRelief => "gb-micro-relief",
+            DisplayModeId::GbaLcd => "gba-lcd",
+            DisplayModeId::Hd2dStatic => "hd2d-static",
+            DisplayModeId::Hd2dDynamic => "hd2d-dynamic",
+        }
+    }
+
     pub fn cycle_next(self, core: CoreId) -> Self {
         let list = Self::modes_for(core);
         let pos = list.iter().position(|&m| m == self).unwrap_or(0);
