@@ -1,0 +1,14 @@
+[package]
+name = "rag-render"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+gizlet-os = ["raylib-sys/nobuild"]
+
+[dependencies]
+rag-core = { path = "../rag-core" }
+raylib-sys = "6.0"

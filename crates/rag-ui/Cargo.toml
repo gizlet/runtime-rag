@@ -1,0 +1,17 @@
+[package]
+name = "rag-ui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os", "gizlet-device-input/evdev"]
+
+[dependencies]
+rag-core = { path = "../rag-core" }
+rag-render = { path = "../rag-render" }
+raylib-sys = "6.0"
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.6.0" }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0", features = ["raylib"] }

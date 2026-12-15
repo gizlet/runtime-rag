@@ -1,0 +1,779 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -962,13 +962,21 @@
+ 
+ if(BUILD_LIBRETRO)
+ 	file(GLOB RETRO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/libretro/*.c)
+-	add_library(${BINARY_NAME}_libretro SHARED ${CORE_SRC} ${RETRO_SRC})
++	if(LIBRETRO_STATIC)
++		add_library(${BINARY_NAME}_libretro STATIC ${CORE_SRC} ${RETRO_SRC})
++		set_target_properties(${BINARY_NAME}_libretro PROPERTIES COMPILE_DEFINITIONS "__LIBRETRO__;COLOR_16_BIT;COLOR_5_6_5;DISABLE_THREADING;MGBA_STANDALONE;STATIC_LINKING;${OS_DEFINES};${FUNCTION_DEFINES};MINIMAL_CORE=2")
++	else()
++		add_library(${BINARY_NAME}_libretro SHARED ${CORE_SRC} ${RETRO_SRC})
++		set_target_properties(${BINARY_NAME}_libretro PROPERTIES PREFIX "" COMPILE_DEFINITIONS "__LIBRETRO__;COLOR_16_BIT;COLOR_5_6_5;DISABLE_THREADING;MGBA_STANDALONE;${OS_DEFINES};${FUNCTION_DEFINES};MINIMAL_CORE=2")
++	endif()
+ 	add_dependencies(${BINARY_NAME}_libretro ${BINARY_NAME}-version-info)
+-	set_target_properties(${BINARY_NAME}_libretro PROPERTIES PREFIX "" COMPILE_DEFINITIONS "__LIBRETRO__;COLOR_16_BIT;COLOR_5_6_5;DISABLE_THREADING;MGBA_STANDALONE;${OS_DEFINES};${FUNCTION_DEFINES};MINIMAL_CORE=2")
++	if(GIZLET_INCLUDE_DIR)
++		target_include_directories(${BINARY_NAME}_libretro PRIVATE ${GIZLET_INCLUDE_DIR})
++	endif()
+ 	target_link_libraries(${BINARY_NAME}_libretro ${OS_LIB})
+ 	if(MSVC)
+ 		install(TARGETS ${BINARY_NAME}_libretro RUNTIME DESTINATION ${LIBRETRO_LIBDIR} COMPONENT ${BINARY_NAME}_libretro)
+-	else()
++	elseif(NOT LIBRETRO_STATIC)
+ 		install(TARGETS ${BINARY_NAME}_libretro LIBRARY DESTINATION ${LIBRETRO_LIBDIR} COMPONENT ${BINARY_NAME}_libretro NAMELINK_SKIP)
+ 	endif()
+ endif()
+--- a/src/platform/libretro/libretro.c
++++ b/src/platform/libretro/libretro.c
+@@ -4,6 +4,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ #include "libretro.h"
++#include "gizlet_layers.h"
+ 
+ #include <mgba-util/common.h>
+ 
+@@ -109,6 +110,340 @@
+ static int32_t audioLowPassLeftPrev = 0;
+ static int32_t audioLowPassRightPrev = 0;
+ 
++/* Gizlet PPU layer separation bridge (include/gizlet_layers.h) */
++int gizlet_gba_layers_enabled = 0;
++int gizlet_gba_force_dirty = 0;
++uint8_t  gizlet_gba_line_fallback[160];
++uint32_t gizlet_gba_backdrop[240 * 160];
++uint32_t gizlet_gba_bg_buf[4][240 * 160];
++uint32_t gizlet_gba_spr_buf[4][240 * 160];
++uint8_t  gizlet_gba_bg_prio[4][160];
++uint8_t  gizlet_gba_bg_alpha[4][160];
++uint16_t gizlet_gba_bg_x[4];
++uint16_t gizlet_gba_bg_y[4];
++
++static gizlet_layer_frame_cb_t gizlet_gba_layer_cb = NULL;
++static uint16_t gizlet_gba_prev_bg_x[4];
++static uint16_t gizlet_gba_prev_bg_y[4];
++static uint8_t  gizlet_gba_bg_moved[4];
++static uint32_t gizlet_gba_bg_far[240 * 160];
++static uint32_t gizlet_gba_fg[5][240 * 160];
++static uint32_t gizlet_gba_hud[240 * 160];
++
++static void gizlet_gba_poll_layer_cb(void) {
++	gizlet_layer_frame_cb_t cb = NULL;
++	if (environCallback && environCallback(RETRO_ENVIRONMENT_GIZLET_SET_LAYER_CALLBACK, &cb)) {
++		gizlet_gba_layer_cb = cb;
++	} else {
++		gizlet_gba_layer_cb = NULL;
++	}
++	int enabled = (gizlet_gba_layer_cb != NULL) ? 1 : 0;
++	if (enabled && !gizlet_gba_layers_enabled) {
++		gizlet_gba_force_dirty = 1;
++		memset(gizlet_gba_bg_prio, 0xFF, sizeof(gizlet_gba_bg_prio));
++		memset(gizlet_gba_bg_alpha, 0xFF, sizeof(gizlet_gba_bg_alpha));
++	}
++	gizlet_gba_layers_enabled = enabled;
++}
++
++static void gizlet_gba_begin_frame(void) {
++}
++
++static void gizlet_gba_blit_over(uint32_t* dst, const uint32_t* src) {
++	for (int i = 0; i < 240 * 160; ++i) {
++		uint32_t s = src[i];
++		uint32_t sa = s >> 24;
++		if (sa == 0) {
++			continue;
++		}
++		if (sa >= 250 || (dst[i] >> 24) == 0) {
++			dst[i] = s;
++		} else {
++			uint32_t d = dst[i];
++			uint32_t inv = 255u - sa;
++			uint32_t r = (((s & 0xFFu) * sa + (d & 0xFFu) * inv) / 255u);
++			uint32_t g = ((((s >> 8) & 0xFFu) * sa + ((d >> 8) & 0xFFu) * inv) / 255u);
++			uint32_t b = ((((s >> 16) & 0xFFu) * sa + ((d >> 16) & 0xFFu) * inv) / 255u);
++			uint32_t da = d >> 24;
++			uint32_t oa = sa + ((da * inv) / 255u);
++			if (oa > 255u) oa = 255u;
++			dst[i] = (oa << 24) | (b << 16) | (g << 8) | r;
++		}
++	}
++}
++
++typedef struct {
++	int is_obj;
++	int prio;
++	int bg_idx;
++	const uint32_t* buf;
++} GizletGbaItem;
++
++typedef struct {
++	int lo;
++	int hi;
++	int has_obj;
++	int has_bg;
++} GizletGbaGroup;
++
++static void gizlet_gba_emit_frame(void) {
++	if (!gizlet_gba_layer_cb) {
++		return;
++	}
++	int saw_fallback = 0;
++	for (int y = 0; y < 160; ++y) {
++		if (gizlet_gba_line_fallback[y]) {
++			saw_fallback = 1;
++			break;
++		}
++	}
++
++	int bg_prio[4] = {-1, -1, -1, -1};
++	int bg_translucent[4] = {0, 0, 0, 0};
++	for (int b = 0; b < 4 && !saw_fallback; ++b) {
++		for (int y = 0; y < 160; ++y) {
++			uint8_t p = gizlet_gba_bg_prio[b][y];
++			if (p == 0xFFu) {
++				continue;
++			}
++			if (bg_prio[b] < 0) {
++				bg_prio[b] = (int)p;
++			} else if (bg_prio[b] != (int)p) {
++				/* Mid-frame HBlank BG priority change: fall back to exact 2D frame. */
++				saw_fallback = 1;
++				break;
++			}
++			if (gizlet_gba_bg_alpha[b][y] < 250u) {
++				bg_translucent[b] = 1;
++			}
++		}
++	}
++
++	if (saw_fallback) {
++		gizlet_layer_slice_t fb;
++		fb.kind = GIZLET_LAYER_BG_MID;
++		fb.rgba = gizlet_gba_backdrop;
++		fb.width = 240;
++		fb.height = 160;
++		fb.stride_px = 240;
++		fb.depth_hint = 0.0f;
++		fb.cast_shadow = 0;
++		gizlet_gba_layer_cb(&fb, 1, 1);
++		return;
++	}
++
++	int any_bg_moved = 0;
++	size_t cov[4] = {0, 0, 0, 0};
++	for (int b = 0; b < 4; ++b) {
++		if (gizlet_gba_bg_x[b] != gizlet_gba_prev_bg_x[b] || gizlet_gba_bg_y[b] != gizlet_gba_prev_bg_y[b]) {
++			gizlet_gba_bg_moved[b] = 180;
++		} else if (gizlet_gba_bg_moved[b] > 0) {
++			gizlet_gba_bg_moved[b]--;
++		}
++		gizlet_gba_prev_bg_x[b] = gizlet_gba_bg_x[b];
++		gizlet_gba_prev_bg_y[b] = gizlet_gba_bg_y[b];
++		for (int i = 0; i < 240 * 160; i += 2) {
++			if (gizlet_gba_bg_buf[b][i]) {
++				cov[b] += 2;
++			}
++		}
++		if (cov[b] > 0 && gizlet_gba_bg_moved[b] > 0) {
++			any_bg_moved = 1;
++		}
++	}
++
++	int spr_has[4] = {0, 0, 0, 0};
++	for (int p = 0; p < 4; ++p) {
++		for (int i = 0; i < 240 * 160; ++i) {
++			if (gizlet_gba_spr_buf[p][i]) {
++				spr_has[p] = 1;
++				break;
++			}
++		}
++	}
++
++	/* Build exact GBA hardware back-to-front compositing order:
++	 * for priority p = 3..0: BG3, BG2, BG1, BG0 at priority p, then OBJ at priority p. */
++	GizletGbaItem items[8];
++	int n_items = 0;
++	for (int p = 3; p >= 0; --p) {
++		for (int b = 3; b >= 0; --b) {
++			if (cov[b] > 0 && bg_prio[b] == p) {
++				items[n_items].is_obj = 0;
++				items[n_items].prio = p;
++				items[n_items].bg_idx = b;
++				items[n_items].buf = gizlet_gba_bg_buf[b];
++				n_items++;
++			}
++		}
++		if (spr_has[p]) {
++			items[n_items].is_obj = 1;
++			items[n_items].prio = p;
++			items[n_items].bg_idx = -1;
++			items[n_items].buf = gizlet_gba_spr_buf[p];
++			n_items++;
++		}
++	}
++
++	/* Promote a priority-0 opaque HUD BG to the flat HUD slice ONLY if no later
++	 * item in exact GBA order (lower-index prio-0 BG or OBJ(0)) overlaps any pixel. */
++	int has_hud = 0;
++	for (int idx = 0; idx < n_items; ++idx) {
++		if (items[idx].is_obj || items[idx].prio != 0) {
++			continue;
++		}
++		int b = items[idx].bg_idx;
++		if (bg_translucent[b]) {
++			continue;
++		}
++		if (!((any_bg_moved && gizlet_gba_bg_moved[b] == 0) || cov[b] < 13000)) {
++			continue;
++		}
++		int overlaps_later = 0;
++		for (int k = idx + 1; k < n_items && !overlaps_later; ++k) {
++			const uint32_t* a = items[idx].buf;
++			const uint32_t* c = items[k].buf;
++			for (int i = 0; i < 240 * 160; ++i) {
++				if ((a[i] >> 24) != 0 && (c[i] >> 24) != 0) {
++					overlaps_later = 1;
++					break;
++				}
++			}
++		}
++		if (!overlaps_later) {
++			memcpy(gizlet_gba_hud, items[idx].buf, sizeof(gizlet_gba_hud));
++			has_hud = 1;
++			for (int k = idx; k + 1 < n_items; ++k) {
++				items[k] = items[k + 1];
++			}
++			n_items--;
++			break;
++		}
++	}
++
++	/* Count remaining non-HUD BGs to decide whether backmost BG goes to BG_FAR. */
++	int bg_count = 0;
++	for (int i = 0; i < n_items; ++i) {
++		if (!items[i].is_obj) {
++			bg_count++;
++		}
++	}
++
++	memcpy(gizlet_gba_bg_far, gizlet_gba_backdrop, sizeof(gizlet_gba_bg_far));
++	int start = 0;
++	if (bg_count >= 2 && n_items > 0 && !items[0].is_obj) {
++		gizlet_gba_blit_over(gizlet_gba_bg_far, items[0].buf);
++		start = 1;
++	}
++
++	/* Pack remaining items into <= max_fg contiguous groups, merging ONLY adjacent
++	 * items so hardware BG/OBJ priority ordering is strictly preserved on every pixel. */
++	int max_fg = has_hud ? 4 : 5;
++	GizletGbaGroup grp[8];
++	int n_grp = 0;
++	for (int i = start; i < n_items; ++i) {
++		grp[n_grp].lo = i;
++		grp[n_grp].hi = i;
++		grp[n_grp].has_obj = items[i].is_obj ? 1 : 0;
++		grp[n_grp].has_bg = items[i].is_obj ? 0 : 1;
++		n_grp++;
++	}
++
++	while (n_grp > max_fg) {
++		int merge_idx = -1;
++		for (int g = 0; g + 1 < n_grp; ++g) {
++			int same_bg = (!grp[g].has_obj && !grp[g + 1].has_obj);
++			int same_obj = (!grp[g].has_bg && !grp[g + 1].has_bg);
++			if (same_bg || same_obj) {
++				merge_idx = g;
++				break;
++			}
++		}
++		if (merge_idx < 0) {
++			merge_idx = 0;
++		}
++		grp[merge_idx].hi = grp[merge_idx + 1].hi;
++		grp[merge_idx].has_obj |= grp[merge_idx + 1].has_obj;
++		grp[merge_idx].has_bg |= grp[merge_idx + 1].has_bg;
++		for (int g = merge_idx + 1; g + 1 < n_grp; ++g) {
++			grp[g] = grp[g + 1];
++		}
++		n_grp--;
++	}
++
++	gizlet_layer_slice_t slices[6];
++	size_t count = 0;
++
++	slices[count].kind = GIZLET_LAYER_BG_FAR;
++	slices[count].rgba = gizlet_gba_bg_far;
++	slices[count].width = 240;
++	slices[count].height = 160;
++	slices[count].stride_px = 240;
++	slices[count].depth_hint = -0.65f;
++	slices[count].cast_shadow = 0;
++	count++;
++
++	for (int g = 0; g < n_grp; ++g) {
++		memcpy(gizlet_gba_fg[g], items[grp[g].lo].buf, sizeof(gizlet_gba_fg[g]));
++		for (int k = grp[g].lo + 1; k <= grp[g].hi; ++k) {
++			gizlet_gba_blit_over(gizlet_gba_fg[g], items[k].buf);
++		}
++		int has_bg_after = 0;
++		for (int h = g + 1; h < n_grp; ++h) {
++			if (grp[h].has_bg) {
++				has_bg_after = 1;
++				break;
++			}
++		}
++		gizlet_layer_kind_t kind;
++		uint8_t cast_shadow;
++		if (grp[g].has_obj) {
++			if (has_bg_after) {
++				kind = GIZLET_LAYER_SPR_BACK;
++				cast_shadow = 0;
++			} else {
++				kind = GIZLET_LAYER_SPR_FRONT;
++				cast_shadow = 1;
++			}
++		} else {
++			if (g == 0) {
++				kind = GIZLET_LAYER_BG_MID;
++				cast_shadow = (bg_count >= 2) ? 1 : 0;
++			} else {
++				kind = GIZLET_LAYER_BG_NEAR;
++				cast_shadow = 1;
++			}
++		}
++		float depth;
++		if (n_grp == 1) {
++			depth = grp[g].has_obj ? 0.50f : 0.12f;
++		} else {
++			depth = 0.06f + (0.52f * (float)g) / (float)(n_grp - 1);
++		}
++		slices[count].kind = kind;
++		slices[count].rgba = gizlet_gba_fg[g];
++		slices[count].width = 240;
++		slices[count].height = 160;
++		slices[count].stride_px = 240;
++		slices[count].depth_hint = depth;
++		slices[count].cast_shadow = cast_shadow;
++		count++;
++	}
++
++	if (has_hud) {
++		slices[count].kind = GIZLET_LAYER_HUD;
++		slices[count].rgba = gizlet_gba_hud;
++		slices[count].width = 240;
++		slices[count].height = 160;
++		slices[count].stride_px = 240;
++		slices[count].depth_hint = 0.0f;
++		slices[count].cast_shadow = 0;
++		count++;
++	}
++
++	gizlet_gba_layer_cb(slices, count, 0);
++}
++
+ static const int keymap[] = {
+ 	RETRO_DEVICE_ID_JOYPAD_A,
+ 	RETRO_DEVICE_ID_JOYPAD_B,
+@@ -359,6 +694,7 @@
+ 
+ void retro_set_environment(retro_environment_t env) {
+ 	environCallback = env;
++	gizlet_gba_poll_layer_cb();
+ 
+ #ifdef M_CORE_GB
+ 	const struct GBColorPreset* presets;
+@@ -612,9 +948,16 @@
+ 		}
+ 	}
+ 
++	gizlet_gba_poll_layer_cb();
++	if (gizlet_gba_layers_enabled) {
++		gizlet_gba_begin_frame();
++	}
+ 	core->runFrame(core);
+ 	unsigned width, height;
+ 	core->desiredVideoDimensions(core, &width, &height);
++	if (gizlet_gba_layers_enabled && width == 240 && height == 160) {
++		gizlet_gba_emit_frame();
++	}
+ 	videoCallback(outputBuffer, width, height, BYTES_PER_PIXEL * 256);
+ 
+ #ifdef M_CORE_GBA
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -12,6 +12,316 @@
+ 
+ #include <mgba-util/memory.h>
+ 
++#ifdef __LIBRETRO__
++extern int gizlet_gba_layers_enabled;
++extern int gizlet_gba_force_dirty;
++extern uint8_t  gizlet_gba_line_fallback[160];
++extern uint32_t gizlet_gba_backdrop[240 * 160];
++extern uint32_t gizlet_gba_bg_buf[4][240 * 160];
++extern uint32_t gizlet_gba_spr_buf[4][240 * 160];
++extern uint8_t  gizlet_gba_bg_prio[4][160];
++extern uint8_t  gizlet_gba_bg_alpha[4][160];
++extern uint16_t gizlet_gba_bg_x[4];
++extern uint16_t gizlet_gba_bg_y[4];
++
++static inline uint32_t gizlet_gba_px_to_rgba(uint32_t raw) {
++#if defined(COLOR_16_BIT) && defined(COLOR_5_6_5)
++	uint32_t r = (raw >> 11) & 0x1Fu;
++	uint32_t g = (raw >> 5) & 0x3Fu;
++	uint32_t b = raw & 0x1Fu;
++	r = (r << 3) | (r >> 2);
++	g = (g << 2) | (g >> 4);
++	b = (b << 3) | (b >> 2);
++	return 0xFF000000u | (b << 16) | (g << 8) | r;
++#elif defined(COLOR_16_BIT)
++	uint32_t r = raw & 0x1Fu;
++	uint32_t g = (raw >> 5) & 0x1Fu;
++	uint32_t b = (raw >> 10) & 0x1Fu;
++	r = (r << 3) | (r >> 2);
++	g = (g << 3) | (g >> 2);
++	b = (b << 3) | (b >> 2);
++	return 0xFF000000u | (b << 16) | (g << 8) | r;
++#else
++	return 0xFF000000u | (raw & 0x00FFFFFFu);
++#endif
++}
++
++static void gizlet_gba_capture_scanline(struct GBAVideoSoftwareRenderer* r, int y) {
++	if (y < 0 || y >= GBA_VIDEO_VERTICAL_PIXELS) {
++		return;
++	}
++	int mode = GBARegisterDISPCNTGetMode(r->dispcnt);
++	int rowOff = y * GBA_VIDEO_HORIZONTAL_PIXELS;
++	if (mode >= 2) {
++		gizlet_gba_line_fallback[y] = 1;
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			gizlet_gba_backdrop[rowOff + x] = gizlet_gba_px_to_rgba(r->row[x]);
++		}
++		return;
++	}
++
++	uint32_t savedRow[GBA_VIDEO_HORIZONTAL_PIXELS];
++	memcpy(savedRow, r->row, sizeof(savedRow));
++	int savedStart = r->start;
++	int savedEnd = r->end;
++	struct WindowControl savedWin = r->currentWindow;
++	bool savedForceT1 = r->forceTarget1;
++
++	/* Per-pixel window blend-enable mask & uniformity checks. */
++	uint8_t winBlend[GBA_VIDEO_HORIZONTAL_PIXELS];
++	int winBlendAll = 1;
++	int winBlendNone = 1;
++	int wx = 0;
++	for (int w = 0; w < r->nWindows; ++w) {
++		int en = GBAWindowControlIsBlendEnable(r->windows[w].control.packed) ? 1 : 0;
++		int endX = r->windows[w].endX;
++		if (endX > GBA_VIDEO_HORIZONTAL_PIXELS) {
++			endX = GBA_VIDEO_HORIZONTAL_PIXELS;
++		}
++		if (en) {
++			winBlendNone = 0;
++		} else {
++			winBlendAll = 0;
++		}
++		for (; wx < endX; ++wx) {
++			winBlend[wx] = (uint8_t)en;
++		}
++	}
++	for (; wx < GBA_VIDEO_HORIZONTAL_PIXELS; ++wx) {
++		winBlend[wx] = 1;
++		winBlendNone = 0;
++	}
++	bool objwinEn = GBARegisterDISPCNTIsObjwinEnable(r->dispcnt);
++	int objwinBlend = GBAWindowControlIsBlendEnable(r->objwin.packed) ? 1 : 0;
++
++	/* Handle BRIGHTEN / DARKEN (BLDY) and OBJWIN masking: fall back to exact 2D when
++	 * semi-transparent sprites or non-uniform window blend masks interact with BLDY/ALPHA. */
++	uint32_t bd;
++	if ((r->blendEffect == BLEND_BRIGHTEN || r->blendEffect == BLEND_DARKEN) && r->bldy > 0) {
++		if (r->forceTarget1 || (!winBlendAll && !winBlendNone) ||
++		    (objwinEn && ((winBlendAll && !objwinBlend) || (winBlendNone && objwinBlend)))) {
++			goto fallback_line;
++		}
++		bd = gizlet_gba_px_to_rgba((r->target1Bd && winBlendAll) ? r->variantPalette[0] : r->normalPalette[0]);
++	} else {
++		bd = gizlet_gba_px_to_rgba(r->normalPalette[0]);
++	}
++	if (objwinEn && (r->blendEffect == BLEND_ALPHA || r->forceTarget1)) {
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			if (winBlend[x] != (uint8_t)objwinBlend) {
++				goto fallback_line;
++			}
++		}
++	}
++
++	uint32_t bgRgb[4][GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t bgPresent[4][GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t bgWantAlpha[4][GBA_VIDEO_HORIZONTAL_PIXELS];
++	int bgActive[4] = {0, 0, 0, 0};
++	int bgPrio[4] = {4, 4, 4, 4};
++
++	for (int b = 0; b < 4; ++b) {
++		bool canDraw = !r->d.disableBG[b] && r->bg[b].enabled == ENABLED_MAX && (mode == 0 || b < 3);
++		if (!canDraw) {
++			gizlet_gba_bg_prio[b][y] = 0xFFu;
++			gizlet_gba_bg_alpha[b][y] = 0xFFu;
++			memset(bgPresent[b], 0, sizeof(bgPresent[b]));
++			memset(bgWantAlpha[b], 0, sizeof(bgWantAlpha[b]));
++			memset(&gizlet_gba_bg_buf[b][rowOff], 0, GBA_VIDEO_HORIZONTAL_PIXELS * sizeof(uint32_t));
++			continue;
++		}
++		bgActive[b] = 1;
++		bgPrio[b] = (int)r->bg[b].priority;
++		gizlet_gba_bg_prio[b][y] = (uint8_t)r->bg[b].priority;
++		if (y == 80) {
++			gizlet_gba_bg_x[b] = r->bg[b].x;
++			gizlet_gba_bg_y[b] = r->bg[b].y;
++		}
++		uint32_t clearVal = FLAG_UNWRITTEN | FLAG_PRIORITY | FLAG_IS_BACKGROUND;
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			r->row[x] = clearVal;
++		}
++		r->end = 0;
++		for (int w = 0; w < r->nWindows; ++w) {
++			r->start = r->end;
++			r->end = r->windows[w].endX;
++			r->currentWindow = r->windows[w].control;
++			if (!((r->currentWindow.packed >> b) & 1) &&
++			    !(objwinEn && ((r->objwin.packed >> b) & 1))) {
++				continue;
++			}
++			if (mode == 0 || b < 2) {
++				GBAVideoSoftwareRendererDrawBackgroundMode0(r, &r->bg[b], y);
++			} else if (mode == 1 && b == 2) {
++				GBAVideoSoftwareRendererDrawBackgroundMode2(r, &r->bg[2], y);
++			}
++		}
++		int bgT1Alpha = (r->blendEffect == BLEND_ALPHA && r->bg[b].target1) ? 1 : 0;
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			uint32_t px = r->row[x];
++			if ((px & FLAG_UNWRITTEN) != FLAG_UNWRITTEN) {
++				bgPresent[b][x] = 1;
++				bgRgb[b][x] = gizlet_gba_px_to_rgba(px);
++				bgWantAlpha[b][x] = (uint8_t)(bgT1Alpha && winBlend[x]);
++			} else {
++				bgPresent[b][x] = 0;
++				bgRgb[b][x] = 0u;
++				bgWantAlpha[b][x] = 0;
++			}
++		}
++	}
++
++	/* Inspect sprites: FLAG_TARGET_1 is set by mGBA both for BLEND_ALPHA + target1Obj
++	 * AND for OBJ_MODE_SEMITRANSPARENT sprites (even when blendEffect == BLEND_NONE). */
++	uint32_t sprRgb[GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t sprPrio[GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t sprPresent[GBA_VIDEO_HORIZONTAL_PIXELS];
++	uint8_t sprWantAlpha[GBA_VIDEO_HORIZONTAL_PIXELS];
++	int anyAlphaPx = 0;
++	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++		uint32_t sp = r->spriteLayer[x];
++		if (!(sp & FLAG_IS_BACKGROUND)) {
++			unsigned p = (sp & FLAG_PRIORITY) >> OFFSET_PRIORITY;
++			if (p < 4) {
++				sprPresent[x] = 1;
++				sprPrio[x] = (uint8_t)p;
++				sprRgb[x] = gizlet_gba_px_to_rgba(sp);
++				sprWantAlpha[x] = (sp & FLAG_TARGET_1) ? 1 : 0;
++				if (sprWantAlpha[x]) {
++					anyAlphaPx = 1;
++				}
++			} else {
++				sprPresent[x] = 0;
++				sprPrio[x] = 4;
++				sprRgb[x] = 0u;
++				sprWantAlpha[x] = 0;
++			}
++		} else {
++			sprPresent[x] = 0;
++			sprPrio[x] = 4;
++			sprRgb[x] = 0u;
++			sprWantAlpha[x] = 0;
++		}
++		for (int b = 0; b < 4; ++b) {
++			if (bgWantAlpha[b][x]) {
++				anyAlphaPx = 1;
++			}
++		}
++	}
++
++	/* Standard source-over alpha blending matches GBA hardware `(top*blda + bottom*bldb)/16`
++	 * strictly when:
++	 *  - `(blda == 16 && bldb == 0)` (opaque identity), OR
++	 *  - `(blda + bldb == 16)` AND every Target-1 pixel blends directly over a Target-2
++	 *    layer with no stacked Target-1 alpha chaining.
++	 * Any other GBA blend configuration (e.g. 8/0 darken, 16/16 additive, or non-Target-2
++	 * destination) falls back to mGBA's exact hardware-composited 2D scanline. */
++	int applyAlpha = 0;
++	uint32_t alphaMask = 0xFF000000u;
++	uint8_t alphaByte = 0xFFu;
++	if (anyAlphaPx && !(r->blda == 16 && r->bldb == 0)) {
++		if ((unsigned)(r->blda + r->bldb) != 16u) {
++			goto fallback_line;
++		}
++		applyAlpha = 1;
++		alphaByte = (uint8_t)((r->blda * 255u + 8u) / 16u);
++		alphaMask = ((uint32_t)alphaByte) << 24;
++	}
++
++	int bgHadAlpha[4] = {0, 0, 0, 0};
++	if (applyAlpha) {
++		for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++			/* Build front-to-back active layer stack at x in exact GBA hardware priority order. */
++			struct {
++				int want_alpha;
++				int is_target2;
++			} stack[6];
++			int n = 0;
++			for (int p = 0; p < 4; ++p) {
++				if (sprPresent[x] && sprPrio[x] == (uint8_t)p) {
++					stack[n].want_alpha = sprWantAlpha[x];
++					stack[n].is_target2 = r->target2Obj ? 1 : 0;
++					n++;
++				}
++				for (int b = 0; b < 4; ++b) {
++					if (bgActive[b] && bgPrio[b] == p && bgPresent[b][x]) {
++						stack[n].want_alpha = bgWantAlpha[b][x];
++						stack[n].is_target2 = r->bg[b].target2 ? 1 : 0;
++						n++;
++					}
++				}
++			}
++			stack[n].want_alpha = 0;
++			stack[n].is_target2 = r->target2Bd ? 1 : 0;
++			n++;
++
++			int seenAlpha = 0;
++			for (int k = 0; k + 1 < n; ++k) {
++				if (stack[k].want_alpha) {
++					if (seenAlpha || !stack[k + 1].is_target2) {
++						goto fallback_line;
++					}
++					seenAlpha = 1;
++				}
++			}
++		}
++	}
++
++	gizlet_gba_line_fallback[y] = 0;
++	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++		gizlet_gba_backdrop[rowOff + x] = bd;
++		for (int p = 0; p < 4; ++p) {
++			gizlet_gba_spr_buf[p][rowOff + x] = 0u;
++		}
++		if (sprPresent[x]) {
++			uint32_t sc = sprRgb[x];
++			if (applyAlpha && sprWantAlpha[x]) {
++				sc = (sc & 0x00FFFFFFu) | alphaMask;
++			}
++			gizlet_gba_spr_buf[sprPrio[x]][rowOff + x] = sc;
++		}
++		for (int b = 0; b < 4; ++b) {
++			if (!bgActive[b]) {
++				continue;
++			}
++			if (bgPresent[b][x]) {
++				uint32_t c = bgRgb[b][x];
++				if (applyAlpha && bgWantAlpha[b][x]) {
++					c = (c & 0x00FFFFFFu) | alphaMask;
++					bgHadAlpha[b] = 1;
++				}
++				gizlet_gba_bg_buf[b][rowOff + x] = c;
++			} else {
++				gizlet_gba_bg_buf[b][rowOff + x] = 0u;
++			}
++		}
++	}
++	for (int b = 0; b < 4; ++b) {
++		if (bgActive[b]) {
++			gizlet_gba_bg_alpha[b][y] = bgHadAlpha[b] ? alphaByte : 0xFFu;
++		}
++	}
++
++	memcpy(r->row, savedRow, sizeof(savedRow));
++	r->start = savedStart;
++	r->end = savedEnd;
++	r->currentWindow = savedWin;
++	r->forceTarget1 = savedForceT1;
++	return;
++
++fallback_line:
++	memcpy(r->row, savedRow, sizeof(savedRow));
++	r->start = savedStart;
++	r->end = savedEnd;
++	r->currentWindow = savedWin;
++	r->forceTarget1 = savedForceT1;
++	gizlet_gba_line_fallback[y] = 1;
++	for (int x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++		gizlet_gba_backdrop[rowOff + x] = gizlet_gba_px_to_rgba(savedRow[x]);
++	}
++}
++#endif
++
+ #define DIRTY_SCANLINE(R, Y) R->scanlineDirty[Y >> 5] |= (1U << (Y & 0x1F))
+ #define CLEAN_SCANLINE(R, Y) R->scanlineDirty[Y >> 5] &= ~(1U << (Y & 0x1F))
+ 
+@@ -534,6 +844,13 @@
+ 	softwareRenderer->cache[y].scale[1][1] = softwareRenderer->bg[3].sy;
+ 
+ 	if (!dirty) {
++#ifdef __LIBRETRO__
++		if (gizlet_gba_layers_enabled && gizlet_gba_force_dirty) {
++			dirty = true;
++		}
++#endif
++	}
++	if (!dirty) {
+ 		if (GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) != 0) {
+ 			if (softwareRenderer->bg[2].enabled == ENABLED_MAX) {
+ 				softwareRenderer->bg[2].sx += softwareRenderer->bg[2].dmx;
+@@ -554,7 +871,26 @@
+ 		int x;
+ 		for (x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
+ 			row[x] = M_COLOR_WHITE;
++		}
++#ifdef __LIBRETRO__
++		if (gizlet_gba_layers_enabled) {
++			int rowOff = y * GBA_VIDEO_HORIZONTAL_PIXELS;
++			gizlet_gba_line_fallback[y] = 0;
++			for (int b = 0; b < 4; ++b) {
++				gizlet_gba_bg_prio[b][y] = 0xFFu;
++				gizlet_gba_bg_alpha[b][y] = 0xFFu;
++			}
++			for (x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; ++x) {
++				gizlet_gba_backdrop[rowOff + x] = 0xFFFFFFFFu;
++				for (int p = 0; p < 4; ++p) {
++					gizlet_gba_spr_buf[p][rowOff + x] = 0u;
++				}
++				for (int b = 0; b < 4; ++b) {
++					gizlet_gba_bg_buf[b][rowOff + x] = 0u;
++				}
++			}
+ 		}
++#endif
+ 		return;
+ 	}
+ 
+@@ -647,6 +983,15 @@
+ 	}
+ 
+ 	GBAVideoSoftwareRendererPostprocessBuffer(softwareRenderer);
++
++#ifdef __LIBRETRO__
++	if (gizlet_gba_layers_enabled) {
++		gizlet_gba_capture_scanline(softwareRenderer, y);
++		if (y == GBA_VIDEO_VERTICAL_PIXELS - 1) {
++			gizlet_gba_force_dirty = 0;
++		}
++	}
++#endif
+ 
+ 	if (GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) != 0) {
+ 		if (softwareRenderer->bg[2].enabled == ENABLED_MAX) {

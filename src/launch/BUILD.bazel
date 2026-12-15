@@ -1,0 +1,28 @@
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "cli.c",
+    "cli.h",
+    "container.c",
+    "container.h",
+    "main.c",
+])
+
+cc_test(
+    name = "launch_cli_test",
+    srcs = [
+        "cli.c",
+        "cli.h",
+        "test_runner.c",
+    ],
+    copts = [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    target_compatible_with = HOST_CONSTRAINTS,
+)

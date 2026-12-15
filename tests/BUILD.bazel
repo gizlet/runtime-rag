@@ -1,0 +1,23 @@
+load("//runtime:defs.bzl", "rag_vm_test")
+
+rag_vm_test(
+    name = "smoke_test",
+    src = "smoke.sh",
+    cpus = 4,
+    data = [
+        "make_roms.py",
+        "//runtime:launcher",
+        "//runtime:raylib",
+        "//runtime:runtime",
+        "@forky_test//:debs",
+        "@forky_test//:standalone_debs",
+    ],
+    guest_args = [
+        "$(rootpath //runtime:runtime)",
+        "$(rootpath //runtime:launcher)",
+        "$(rootpath //runtime:raylib)",
+        "$(rootpath make_roms.py)",
+    ],
+    mem = 4096,
+    root = "//runtime:build-root",
+)

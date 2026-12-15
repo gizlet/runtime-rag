@@ -1,0 +1,1289 @@
+//! RAG · Retro Again (`io.gizlet.runtime-rag`)
+//!
+//! Cross-platform native retro game runtime for Gizlet OS (ARM64), macOS, Windows, and WASM.
+
+use gizlet_device_input::Button as GButton;
+use rag_core::libretro::{
+    RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_DOWN,
+    RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_START,
+    RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
+};
+use rag_core::rom::load_rom_file;
+use rag_core::wsola::OUTPUT_SAMPLE_RATE;
+use rag_core::{
+    CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, PlayMode, R2Action,
+};
+use rag_render::{mode_short_label, RenderParams, StageRenderer};
+use rag_ui::{apply_overlay_msg, HudTimeline, OverlayView, PowerLease, RagControls, UiStrings};
+use raylib_sys::{self as ffi, ConfigFlags as F};
+use rayui::paint::Painter;
+use rayui::platform::fonts::Fonts;
+use rayui::theme::Theme;
+use std::collections::VecDeque;
+use std::ffi::{c_void, CString};
+use std::path::PathBuf;
+#[cfg(not(target_os = "emscripten"))]
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const KMS: bool = cfg!(feature = "gizlet-os");
+const VERSION: &str = match option_env!("GIZLET_APP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(unix, not(target_os = "emscripten")))]
+extern "C" fn on_term_signal(_sig: libc::c_int) {
+    STOP_SIGNAL.store(true, Ordering::SeqCst);
+}
+
+#[cfg(all(unix, not(target_os = "emscripten")))]
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGTERM, on_term_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_term_signal as *const () as libc::sighandler_t);
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "emscripten"))))]
+fn install_signal_handlers() {}
+
+#[derive(Clone, Debug)]
+struct ScriptAction {
+    start_frame: u64,
+    end_frame: u64,
+    bits: u16,
+}
+
+#[derive(Clone, Debug)]
+struct CliOpts {
+    rom_path: PathBuf,
+    core_override: Option<CoreId>,
+    cores_dir: Option<PathBuf>,
+    save_dir: Option<PathBuf>,
+    headless: bool,
+    hidden: bool,
+    max_frames: Option<u64>,
+    capture_path: Option<PathBuf>,
+    mode_override: Option<DisplayModeId>,
+    gb_palette: Option<GbPaletteId>,
+    nes_palette: Option<NesPaletteId>,
+    hd2d_tilt: Option<(f32, f32)>,
+    open_overlay_at: Option<u64>,
+    open_rewind_at: Option<u64>,
+    bullet_time: bool,
+    no_auto_resume: bool,
+    mute: bool,
+    verbose: bool,
+    window_size: Option<(i32, i32)>,
+    script: Vec<ScriptAction>,
+}
+
+fn parse_display_mode(s: &str) -> Option<DisplayModeId> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "sharp" | "pixel" | "sharp-pixel" => Some(DisplayModeId::SharpPixel),
+        "crt" | "light-crt" => Some(DisplayModeId::LightCrt),
+        "gb" | "gb-glass" | "gb-micro-relief" => Some(DisplayModeId::GbMicroRelief),
+        "gba" | "gba-lcd" => Some(DisplayModeId::GbaLcd),
+        "hd2d" | "hd2d-dynamic" => Some(DisplayModeId::Hd2dDynamic),
+        "hd2d-static" => Some(DisplayModeId::Hd2dStatic),
+        _ => None,
+    }
+}
+
+fn parse_gb_palette(s: &str) -> Option<GbPaletteId> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "dmg" | "dmg-green" => Some(GbPaletteId::DmgGreen),
+        "pocket" | "pocket-olive" => Some(GbPaletteId::PocketOlive),
+        "light" | "gb-light" | "gb-light-cyan" => Some(GbPaletteId::GbLightCyan),
+        "gray" | "classic-gray" => Some(GbPaletteId::ClassicGray),
+        _ => None,
+    }
+}
+
+fn parse_nes_palette(s: &str) -> Option<NesPaletteId> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "canonical" => Some(NesPaletteId::Canonical),
+        "consumer" => Some(NesPaletteId::Consumer),
+        "rgb" | "pvm" | "pvm-rgb" => Some(NesPaletteId::PvmRgb),
+        "sony" | "cxa" | "sony-cxa" => Some(NesPaletteId::SonyCxa),
+        _ => None,
+    }
+}
+
+/// Parse scripted button holds like `start@40+10,right+a@120+45` into frame ranges.
+fn parse_script(spec: &str) -> Vec<ScriptAction> {
+    let mut out = Vec::new();
+    for item in spec.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((btns_s, timing)) = item.split_once('@') else {
+            continue;
+        };
+        let (start_s, dur_s) = timing.split_once('+').unwrap_or((timing, "10"));
+        let Ok(start_frame) = start_s.parse::<u64>() else { continue };
+        let Ok(dur) = dur_s.parse::<u64>() else { continue };
+        let mut bits = 0u16;
+        for b in btns_s.split('+') {
+            let id = match b.trim().to_ascii_lowercase().as_str() {
+                "a" => Some(RETRO_DEVICE_ID_JOYPAD_A),
+                "b" => Some(RETRO_DEVICE_ID_JOYPAD_B),
+                "x" => Some(RETRO_DEVICE_ID_JOYPAD_X),
+                "y" => Some(RETRO_DEVICE_ID_JOYPAD_Y),
+                "up" => Some(RETRO_DEVICE_ID_JOYPAD_UP),
+                "down" => Some(RETRO_DEVICE_ID_JOYPAD_DOWN),
+                "left" => Some(RETRO_DEVICE_ID_JOYPAD_LEFT),
+                "right" => Some(RETRO_DEVICE_ID_JOYPAD_RIGHT),
+                "start" => Some(RETRO_DEVICE_ID_JOYPAD_START),
+                "select" => Some(RETRO_DEVICE_ID_JOYPAD_SELECT),
+                "l" | "l1" => Some(RETRO_DEVICE_ID_JOYPAD_L),
+                "r" | "r1" => Some(RETRO_DEVICE_ID_JOYPAD_R),
+                _ => None,
+            };
+            if let Some(bit) = id {
+                bits |= 1u16 << bit;
+            }
+        }
+        if bits != 0 {
+            out.push(ScriptAction {
+                start_frame,
+                end_frame: start_frame.saturating_add(dur.max(1)),
+                bits,
+            });
+        }
+    }
+    out
+}
+
+fn print_usage() {
+    eprintln!(
+        "RAG · Retro Again (io.gizlet.runtime-rag {VERSION})\n\
+         Usage:\n\
+           rag run [OPTIONS] <rom_path>\n\
+           rag --version | --help\n\n\
+         Options:\n\
+           --core <nestopia|gambatte|mgba|nes|gb|gbc|gba>  Select core (default: auto-infer)\n\
+           --cores-dir <dir>                               Directory containing *_libretro cores\n\
+           --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
+           --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|hd2d-static|hd2d-dynamic>\n\
+           --gb-palette <dmg-green|pocket-olive|gb-light-cyan|classic-gray>\n\
+           --nes-palette <canonical|consumer|pvm-rgb|sony-cxa>\n\
+           --headless                                      Run without GPU/window/audio (CI smoke)\n\
+           --hidden                                        Run with hidden window (macOS screenshot tests)\n\
+           --max-frames <N>                                Exit after N emulated frames\n\
+           --capture <out.png>                             Capture rendered GPU frame at --max-frames\n\
+           --script <btn@frame+dur,...>                    Scripted button inputs for testing\n\
+           --tilt <x,y>                                    Force HD-2D tilt for deterministic capture\n\
+           --open-overlay-at <frame>                       Open native rayui L2 overlay at frame\n\
+           --open-rewind-at <frame>                        Open visual rewind timeline at frame\n\
+           --bullet-time                                   Run in 0.35x WSOLA Bullet Time\n\
+           --window <WxH>                                  Desktop window size (default: 960x720)\n\
+           --no-auto-resume                                Skip loading auto.state on startup\n\
+           --mute                                          Disable audio output\n\
+           --verbose                                       Enable verbose core and runtime logs"
+    );
+}
+
+fn parse_cli() -> Result<Option<CliOpts>, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        #[cfg(target_os = "emscripten")]
+        {
+            return Ok(Some(CliOpts {
+                rom_path: PathBuf::from("/rom/rom.bin"),
+                core_override: None,
+                cores_dir: None,
+                save_dir: Some(PathBuf::from("/save")),
+                headless: false,
+                hidden: false,
+                max_frames: None,
+                capture_path: None,
+                mode_override: None,
+                gb_palette: None,
+                nes_palette: None,
+                hd2d_tilt: None,
+                open_overlay_at: None,
+                open_rewind_at: None,
+                bullet_time: false,
+                no_auto_resume: false,
+                mute: false,
+                verbose: false,
+                window_size: None,
+                script: Vec::new(),
+            }));
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            print_usage();
+            return Ok(None);
+        }
+    }
+
+    let mut i = 0;
+    if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+        print_usage();
+        return Ok(None);
+    }
+    if args[0] == "--version" || args[0] == "-V" {
+        println!("io.gizlet.runtime-rag {VERSION}");
+        return Ok(None);
+    }
+    if args[0] == "run" {
+        i = 1;
+    }
+
+    let mut opts = CliOpts {
+        rom_path: PathBuf::new(),
+        core_override: None,
+        cores_dir: std::env::var_os("RAG_CORES_DIR").map(PathBuf::from),
+        save_dir: std::env::var_os("GIZLET_SAVE_DIR").map(PathBuf::from),
+        headless: false,
+        hidden: std::env::var("RAG_HIDDEN").is_ok_and(|v| v == "1"),
+        max_frames: None,
+        capture_path: None,
+        mode_override: None,
+        gb_palette: None,
+        nes_palette: None,
+        hd2d_tilt: None,
+        open_overlay_at: None,
+        open_rewind_at: None,
+        bullet_time: false,
+        no_auto_resume: false,
+        mute: std::env::var("RAG_MUTE").is_ok_and(|v| v == "1"),
+        verbose: false,
+        window_size: None,
+        script: Vec::new(),
+    };
+
+    while i < args.len() {
+        let a = args[i].as_str();
+        let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} requires a value"))
+        };
+        if a == "--help" || a == "-h" {
+            print_usage();
+            return Ok(None);
+        } else if a == "--version" || a == "-V" {
+            println!("io.gizlet.runtime-rag {VERSION}");
+            return Ok(None);
+        } else if a == "--headless" {
+            opts.headless = true;
+        } else if a == "--hidden" {
+            opts.hidden = true;
+        } else if a == "--bullet-time" {
+            opts.bullet_time = true;
+        } else if a == "--no-auto-resume" {
+            opts.no_auto_resume = true;
+        } else if a == "--mute" {
+            opts.mute = true;
+        } else if a == "--verbose" || a == "-v" {
+            opts.verbose = true;
+        } else if let Some(val) = a.strip_prefix("--core=") {
+            opts.core_override = Some(CoreId::parse_alias(val).ok_or_else(|| format!("unknown --core {val}"))?);
+        } else if a == "--core" {
+            let val = next_val(&mut i, "--core")?;
+            opts.core_override = Some(CoreId::parse_alias(&val).ok_or_else(|| format!("unknown --core {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--cores-dir=") {
+            opts.cores_dir = Some(PathBuf::from(val));
+        } else if a == "--cores-dir" {
+            opts.cores_dir = Some(PathBuf::from(next_val(&mut i, "--cores-dir")?));
+        } else if let Some(val) = a.strip_prefix("--save=") {
+            opts.save_dir = Some(PathBuf::from(val));
+        } else if a == "--save" {
+            opts.save_dir = Some(PathBuf::from(next_val(&mut i, "--save")?));
+        } else if let Some(val) = a.strip_prefix("--max-frames=") {
+            opts.max_frames = Some(val.parse().map_err(|_| format!("invalid --max-frames {val}"))?);
+        } else if a == "--max-frames" {
+            let val = next_val(&mut i, "--max-frames")?;
+            opts.max_frames = Some(val.parse().map_err(|_| format!("invalid --max-frames {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--capture=") {
+            opts.capture_path = Some(PathBuf::from(val));
+        } else if a == "--capture" {
+            opts.capture_path = Some(PathBuf::from(next_val(&mut i, "--capture")?));
+        } else if let Some(val) = a.strip_prefix("--mode=") {
+            opts.mode_override = Some(parse_display_mode(val).ok_or_else(|| format!("unknown --mode {val}"))?);
+        } else if a == "--mode" {
+            let val = next_val(&mut i, "--mode")?;
+            opts.mode_override = Some(parse_display_mode(&val).ok_or_else(|| format!("unknown --mode {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--gb-palette=") {
+            opts.gb_palette = Some(parse_gb_palette(val).ok_or_else(|| format!("unknown --gb-palette {val}"))?);
+        } else if a == "--gb-palette" {
+            let val = next_val(&mut i, "--gb-palette")?;
+            opts.gb_palette = Some(parse_gb_palette(&val).ok_or_else(|| format!("unknown --gb-palette {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--nes-palette=") {
+            opts.nes_palette = Some(parse_nes_palette(val).ok_or_else(|| format!("unknown --nes-palette {val}"))?);
+        } else if a == "--nes-palette" {
+            let val = next_val(&mut i, "--nes-palette")?;
+            opts.nes_palette = Some(parse_nes_palette(&val).ok_or_else(|| format!("unknown --nes-palette {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--script=") {
+            opts.script = parse_script(val);
+        } else if a == "--script" {
+            opts.script = parse_script(&next_val(&mut i, "--script")?);
+        } else if let Some(val) = a.strip_prefix("--tilt=") {
+            let (xs, ys) = val.split_once(',').ok_or_else(|| format!("invalid --tilt {val}"))?;
+            opts.hd2d_tilt = Some((xs.parse().unwrap_or(0.0), ys.parse().unwrap_or(0.0)));
+        } else if a == "--tilt" {
+            let val = next_val(&mut i, "--tilt")?;
+            let (xs, ys) = val.split_once(',').ok_or_else(|| format!("invalid --tilt {val}"))?;
+            opts.hd2d_tilt = Some((xs.parse().unwrap_or(0.0), ys.parse().unwrap_or(0.0)));
+        } else if let Some(val) = a.strip_prefix("--open-overlay-at=") {
+            opts.open_overlay_at = Some(val.parse().map_err(|_| format!("invalid --open-overlay-at {val}"))?);
+        } else if a == "--open-overlay-at" {
+            let val = next_val(&mut i, "--open-overlay-at")?;
+            opts.open_overlay_at = Some(val.parse().map_err(|_| format!("invalid --open-overlay-at {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--open-rewind-at=") {
+            opts.open_rewind_at = Some(val.parse().map_err(|_| format!("invalid --open-rewind-at {val}"))?);
+        } else if a == "--open-rewind-at" {
+            let val = next_val(&mut i, "--open-rewind-at")?;
+            opts.open_rewind_at = Some(val.parse().map_err(|_| format!("invalid --open-rewind-at {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--window=") {
+            let (ws, hs) = val.split_once('x').ok_or_else(|| format!("invalid --window {val}"))?;
+            opts.window_size = Some((ws.parse().unwrap_or(960), hs.parse().unwrap_or(720)));
+        } else if a == "--window" {
+            let val = next_val(&mut i, "--window")?;
+            let (ws, hs) = val.split_once('x').ok_or_else(|| format!("invalid --window {val}"))?;
+            opts.window_size = Some((ws.parse().unwrap_or(960), hs.parse().unwrap_or(720)));
+        } else if a == "--" {
+            i += 1;
+            continue;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown option: {a}"));
+        } else if opts.rom_path.as_os_str().is_empty() {
+            opts.rom_path = PathBuf::from(a);
+        } else {
+            return Err(format!("unexpected positional argument: {a}"));
+        }
+        i += 1;
+    }
+
+    if opts.rom_path.as_os_str().is_empty() {
+        return Err("missing <rom_path>".to_string());
+    }
+    Ok(Some(opts))
+}
+
+#[cfg(not(target_os = "emscripten"))]
+fn find_core_library(core: CoreId, explicit_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let fname = core.lib_filename();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = explicit_dir {
+        candidates.push(dir.join(&fname));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(&fname));
+            candidates.push(dir.join("cores").join(&fname));
+            candidates.push(dir.join("../lib/libretro").join(&fname));
+            candidates.push(dir.join("../lib/aarch64-linux-gnu/libretro").join(&fname));
+        }
+    }
+    candidates.push(PathBuf::from("/usr/lib/aarch64-linux-gnu/libretro").join(&fname));
+    candidates.push(PathBuf::from("cores/build").join(&fname));
+    candidates.push(PathBuf::from(&fname));
+
+    for cand in &candidates {
+        if cand.is_file() {
+            return Ok(cand.clone());
+        }
+    }
+    let tried: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+    Err(format!(
+        "could not locate libretro core {} (searched: {})",
+        fname,
+        tried.join(", ")
+    ))
+}
+
+fn scripted_bits_at(script: &[ScriptAction], frame: u64) -> u16 {
+    let mut bits = 0u16;
+    for a in script {
+        if frame >= a.start_frame && frame < a.end_frame {
+            bits |= a.bits;
+        }
+    }
+    bits
+}
+
+fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
+    #[cfg(target_os = "emscripten")]
+    unsafe {
+        extern "C" {
+            fn rag_web_restore_saves();
+        }
+        rag_web_restore_saves();
+    }
+
+    let rom = load_rom_file(&opts.rom_path, opts.core_override)?;
+    let static_core_id: Option<CoreId> = {
+        #[cfg(feature = "core-nestopia")]
+        { Some(CoreId::Nestopia) }
+        #[cfg(feature = "core-gambatte")]
+        { Some(CoreId::Gambatte) }
+        #[cfg(feature = "core-mgba")]
+        { Some(CoreId::Mgba) }
+        #[cfg(not(any(feature = "core-nestopia", feature = "core-gambatte", feature = "core-mgba")))]
+        { None }
+    };
+    let core_id = static_core_id
+        .or(opts.core_override)
+        .or(rom.inferred_core)
+        .ok_or_else(|| format!("cannot infer core for {}; pass --core", opts.rom_path.display()))?;
+
+    let save_dir = opts.save_dir.clone().unwrap_or_else(|| {
+        PathBuf::from("save").join(&rom.stem)
+    });
+
+    let allow_auto_resume = !opts.no_auto_resume && !opts.headless && opts.capture_path.is_none();
+
+    #[cfg(feature = "static-core")]
+    let mut session = EmulatorSession::open_static(
+        core_id,
+        rom,
+        save_dir,
+        opts.verbose,
+        allow_auto_resume,
+    )?;
+
+    #[cfg(not(feature = "static-core"))]
+    let mut session = {
+        let lib_path = find_core_library(core_id, opts.cores_dir.as_deref())?;
+        EmulatorSession::open_dynamic(
+            core_id,
+            &lib_path,
+            rom,
+            save_dir,
+            opts.verbose,
+            allow_auto_resume,
+        )?
+    };
+
+    if let Some(m) = opts.mode_override {
+        session.set_display_mode(m);
+    }
+    if let Some(p) = opts.gb_palette {
+        session.config.gb_palette = p;
+    }
+    if let Some(p) = opts.nes_palette {
+        session.config.nes_palette = p;
+        session.apply_palette_vars();
+    }
+    Ok(session)
+}
+
+/// Pure CPU headless execution path for CI & QEMU Cortex-A35 120-frame verification.
+fn run_headless(opts: &CliOpts) -> Result<(), String> {
+    let mut session = open_session(opts)?;
+    let limit = opts.max_frames.unwrap_or(120);
+    let log_path = session.store.root.join("logs").join("rag.log");
+    let mut log_lines = Vec::new();
+    let header = format!(
+        "[RAG] Core: {} ({}) | Geometry: {}x{} @ {:.2} Hz | Audio: {:.0} Hz",
+        session.core.library_name,
+        session.core.library_version,
+        session.core.av_info.geometry.base_width,
+        session.core.av_info.geometry.base_height,
+        session.fps(),
+        session.core.av_info.timing.sample_rate
+    );
+    eprintln!("{header}");
+    log_lines.push(header);
+
+    let speed = if opts.bullet_time { session.config.bullet_speed } else { 1.0 };
+    let frame_dt = 1.0 / f64::from(session.fps());
+    for f in 0..limit {
+        if STOP_SIGNAL.load(Ordering::SeqCst) {
+            break;
+        }
+        let bits = scripted_bits_at(&opts.script, f);
+        session.step_display_tick(frame_dt, bits, speed);
+    }
+
+    let summary = format!(
+        "[RAG] Content ran for {} frames | Video: {}x{} (seq {}) | Layers: {} slices (fallback={}) | Rewind: {} entries ({:.2} MiB)",
+        session.frame_count,
+        session.video.width,
+        session.video.height,
+        session.video.frame_seq,
+        session.layers.slices.len(),
+        session.layers.fallback_2d,
+        session.rewind.len(),
+        session.rewind.used_bytes() as f64 / (1024.0 * 1024.0)
+    );
+    eprintln!("{summary}");
+    log_lines.push(summary);
+
+    if let Some(ref cap) = opts.capture_path {
+        rag_core::replay::write_png_rgba(
+            cap,
+            session.video.width,
+            session.video.height,
+            &session.video.rgba,
+        )?;
+    }
+
+    session.shutdown_save();
+    let _ = std::fs::write(&log_path, log_lines.join("\n") + "\n");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Real-time audio streamer (48 kHz 16-bit stereo raylib AudioStream)
+// ---------------------------------------------------------------------------
+
+const AUDIO_CHUNK_FRAMES: usize = 1024;
+const AUDIO_QUEUE_MAX_SAMPLES: usize = OUTPUT_SAMPLE_RATE as usize; // ~0.5s stereo cap
+
+struct AudioOutput {
+    ready: bool,
+    stream: ffi::AudioStream,
+    queue: VecDeque<i16>,
+    chunk: Vec<i16>,
+}
+
+impl AudioOutput {
+    fn open(muted: bool) -> Self {
+        if muted {
+            return Self::disabled();
+        }
+        unsafe {
+            ffi::InitAudioDevice();
+            if !ffi::IsAudioDeviceReady() {
+                return Self::disabled();
+            }
+            ffi::SetAudioStreamBufferSizeDefault(AUDIO_CHUNK_FRAMES as i32);
+            let stream = ffi::LoadAudioStream(OUTPUT_SAMPLE_RATE, 16, 2);
+            ffi::PlayAudioStream(stream);
+            Self {
+                ready: true,
+                stream,
+                queue: VecDeque::with_capacity(AUDIO_CHUNK_FRAMES * 8),
+                chunk: vec![0i16; AUDIO_CHUNK_FRAMES * 2],
+            }
+        }
+    }
+
+    fn disabled() -> Self {
+        Self {
+            ready: false,
+            stream: ffi::AudioStream {
+                buffer: std::ptr::null_mut(),
+                processor: std::ptr::null_mut(),
+                sampleRate: 0,
+                sampleSize: 0,
+                channels: 0,
+            },
+            queue: VecDeque::new(),
+            chunk: Vec::new(),
+        }
+    }
+
+    fn push_and_pump(&mut self, samples: &[i16], muted: bool) {
+        if !self.ready {
+            return;
+        }
+        if !muted {
+            self.queue.extend(samples.iter().copied());
+            while self.queue.len() > AUDIO_QUEUE_MAX_SAMPLES {
+                let drop_n = (self.queue.len() - AUDIO_QUEUE_MAX_SAMPLES / 2) & !1;
+                self.queue.drain(..drop_n);
+            }
+        } else {
+            self.queue.clear();
+        }
+
+        unsafe {
+            while ffi::IsAudioStreamProcessed(self.stream) {
+                let need = AUDIO_CHUNK_FRAMES * 2;
+                if self.queue.len() >= need {
+                    for s in &mut self.chunk {
+                        *s = self.queue.pop_front().unwrap_or(0);
+                    }
+                } else if !self.queue.is_empty() && !muted {
+                    let avail = self.queue.len();
+                    for i in 0..avail {
+                        self.chunk[i] = self.queue.pop_front().unwrap_or(0);
+                    }
+                    self.chunk[avail..].fill(0);
+                } else {
+                    self.chunk.fill(0);
+                }
+                ffi::UpdateAudioStream(
+                    self.stream,
+                    self.chunk.as_ptr() as *const c_void,
+                    AUDIO_CHUNK_FRAMES as i32,
+                );
+            }
+        }
+    }
+}
+
+impl Drop for AudioOutput {
+    fn drop(&mut self) {
+        if self.ready {
+            unsafe {
+                ffi::StopAudioStream(self.stream);
+                ffi::UnloadAudioStream(self.stream);
+                ffi::CloseAudioDevice();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive / Graphical Runner (Gizlet OS, macOS, Windows, WASM)
+// ---------------------------------------------------------------------------
+
+struct RagApp {
+    opts: CliOpts,
+    session: EmulatorSession,
+    stage: StageRenderer,
+    controls: RagControls,
+    overlay: OverlayView,
+    timeline: HudTimeline,
+    painter: Painter,
+    strings: UiStrings,
+    audio: AudioOutput,
+    power: PowerLease,
+    bullet_toggled: bool,
+    want_quit: bool,
+    captured: bool,
+    tick_index: u64,
+    start_time: f64,
+    last_tick_time: f64,
+    #[cfg(not(target_os = "emscripten"))]
+    batch: Option<Box<ffi::rlRenderBatch>>,
+}
+
+impl RagApp {
+    fn init(opts: CliOpts) -> Result<Self, String> {
+        let mut session = open_session(&opts)?;
+        let strings = UiStrings::from_env();
+
+        let hidden = opts.hidden || opts.capture_path.is_some();
+        let mut flags = F::FLAG_VSYNC_HINT as u32;
+        if !KMS && !cfg!(target_os = "emscripten") {
+            flags |= F::FLAG_WINDOW_RESIZABLE as u32 | F::FLAG_WINDOW_HIGHDPI as u32;
+            if hidden {
+                flags |= F::FLAG_WINDOW_HIDDEN as u32;
+                // Keep macOS hidden capture/test processes completely off the Dock & menu bar!
+                #[cfg(all(target_os = "macos", not(feature = "gizlet-os")))]
+                unsafe {
+                    extern "C" {
+                        fn glfwInitHint(hint: std::ffi::c_int, value: std::ffi::c_int);
+                    }
+                    // GLFW_COCOA_MENUBAR = 0x00051002 -> GLFW_FALSE (0)
+                    glfwInitHint(0x0005_1002, 0);
+                }
+            }
+        }
+
+        let title = CString::new(format!("RAG · {}", session.rom.stem)).unwrap_or_default();
+        let (win_w, win_h) = if KMS {
+            (0, 0)
+        } else {
+            #[cfg(target_os = "emscripten")]
+            {
+                browser_viewport_size()
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                opts.window_size.unwrap_or((960, 720))
+            }
+        };
+
+        let batch = unsafe {
+            let level = if KMS {
+                ffi::TraceLogLevel::LOG_INFO
+            } else {
+                ffi::TraceLogLevel::LOG_ERROR
+            };
+            ffi::SetTraceLogLevel(level as i32);
+            ffi::SetConfigFlags(flags);
+            ffi::InitWindow(win_w, win_h, title.as_ptr());
+            if !ffi::IsWindowReady() || ffi::rlGetShaderIdDefault() == 0 {
+                return Err("RAG: display/OpenGL context could not be initialized".to_string());
+            }
+            if KMS {
+                ffi::SetTraceLogLevel(ffi::TraceLogLevel::LOG_ERROR as i32);
+            }
+            ffi::SetExitKey(0);
+            if !cfg!(target_os = "emscripten") {
+                ffi::SetTargetFPS(if hidden { 0 } else { 60 });
+            }
+            if !KMS && !cfg!(target_os = "emscripten") {
+                ffi::SetWindowMinSize(320, 240);
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                // 24-buffer render batch prevents Panfrost VBO sync stalls on Gizlet OS
+                // and lets HD-2D multi-pass flushes run smoothly.
+                let mut b = Box::new(ffi::rlLoadRenderBatch(24, 4096));
+                ffi::rlSetRenderBatchActive(b.as_mut());
+                Some(b)
+            }
+            #[cfg(target_os = "emscripten")]
+            {
+                ()
+            }
+        };
+        #[cfg(target_os = "emscripten")]
+        let _ = batch;
+
+        let mut seed = strings.seed_text();
+        seed.push(session.rom.stem.clone());
+        let fonts = Fonts::new(seed.iter().map(String::as_str));
+        let painter = Painter::new(fonts, Theme::default());
+        let mut stage = StageRenderer::new();
+        if let Some((tx, ty)) = opts.hd2d_tilt {
+            stage.set_tilt_immediate(tx, ty);
+        }
+
+        let audio = AudioOutput::open(opts.mute || hidden);
+        let bullet_toggled = opts.bullet_time;
+        let start_time = unsafe { ffi::GetTime() };
+
+        // Log geometry & core banner for diagnostics.
+        if opts.verbose || KMS {
+            eprintln!(
+                "[RAG] Core: {} ({}) | Geometry: {}x{} @ {:.2} Hz",
+                session.core.library_name,
+                session.core.library_version,
+                session.core.av_info.geometry.base_width,
+                session.core.av_info.geometry.base_height,
+                session.fps(),
+            );
+        }
+        // Make sure layers flag matches active mode immediately.
+        session.core.set_layers_enabled(session.config.display_mode.is_hd2d());
+
+        Ok(Self {
+            opts,
+            session,
+            stage,
+            controls: RagControls::new(),
+            overlay: OverlayView::new(),
+            timeline: HudTimeline::new(),
+            painter,
+            strings,
+            audio,
+            power: PowerLease::new(),
+            bullet_toggled,
+            want_quit: false,
+            captured: false,
+            tick_index: 0,
+            start_time,
+            last_tick_time: 0.0,
+            #[cfg(not(target_os = "emscripten"))]
+            batch,
+        })
+    }
+
+    fn frame(&mut self) -> bool {
+        #[cfg(target_os = "emscripten")]
+        let window_closing = false;
+        #[cfg(not(target_os = "emscripten"))]
+        let window_closing = unsafe { ffi::WindowShouldClose() };
+        if STOP_SIGNAL.load(Ordering::SeqCst) || self.want_quit || window_closing {
+            return false;
+        }
+
+        #[cfg(target_os = "emscripten")]
+        {
+            let (bw, bh) = browser_viewport_size();
+            let cur = unsafe { (ffi::GetScreenWidth(), ffi::GetScreenHeight()) };
+            if bw > 0 && bh > 0 && (bw, bh) != cur {
+                unsafe { ffi::SetWindowSize(bw, bh) };
+            }
+        }
+
+        let now = unsafe { ffi::GetTime() } - self.start_time;
+        let core_dt = 1.0 / f64::from(self.session.fps());
+        let step_dt = if self.opts.capture_path.is_some() || self.opts.hidden || self.tick_index == 0
+        {
+            core_dt
+        } else {
+            (now - self.last_tick_time).clamp(0.0, 0.1)
+        };
+        self.last_tick_time = now;
+        let dt = step_dt.clamp(0.001, 0.05) as f32;
+
+        // Trigger scripted UI overlay / rewind at requested frame for automated visual tests.
+        if self.opts.open_overlay_at == Some(self.tick_index) {
+            self.session.mode = PlayMode::Paused;
+        }
+        if self.opts.open_rewind_at == Some(self.tick_index) {
+            if self.session.enter_rewind() && self.session.rewind.len() > 2 {
+                self.session.scrub_index = self.session.rewind.len().saturating_sub(2);
+            }
+        }
+
+        let hk = self.controls.poll(dt, now);
+        if hk.exit_triggered {
+            self.want_quit = true;
+            return false;
+        }
+
+        // Respect Gizlet OS Fn system menu (`IsWindowFocused()` becomes false while Fn menu is open).
+        let sys_focused = if self.opts.hidden || self.opts.capture_path.is_some() {
+            true
+        } else {
+            #[cfg(target_os = "emscripten")]
+            {
+                browser_active()
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                unsafe { ffi::IsWindowFocused() }
+            }
+        };
+
+        // Handle hotkeys across modes.
+        if hk.toggle_overlay {
+            self.session.mode = match self.session.mode {
+                PlayMode::Paused => PlayMode::Live,
+                PlayMode::RewindScrub => {
+                    self.session.cancel_rewind();
+                    PlayMode::Paused
+                }
+                PlayMode::Replay => {
+                    self.session.cancel_replay();
+                    PlayMode::Paused
+                }
+                PlayMode::Live => PlayMode::Paused,
+            };
+        }
+        if hk.open_rewind && self.session.mode == PlayMode::Live {
+            if !self.session.enter_rewind() {
+                self.timeline.show_toast(
+                    if self.strings.zh { "回溯缓冲尚未积累历史帧" } else { "Rewind buffer empty" },
+                    now,
+                );
+            }
+        }
+        if hk.start_replay && self.session.mode == PlayMode::Live {
+            if !self.session.start_highlight_replay(15, 0.5) {
+                self.timeline.show_toast(
+                    if self.strings.zh { "尚无足够回放记录" } else { "Not enough replay history" },
+                    now,
+                );
+            }
+        }
+        if hk.toggle_bullet {
+            self.bullet_toggled = !self.bullet_toggled;
+        }
+        if hk.cycle_display {
+            let next = self.session.config.display_mode.cycle_next(self.session.core_id);
+            self.session.set_display_mode(next);
+            self.timeline
+                .show_toast(mode_short_label(next, self.strings.zh), now);
+        }
+        if hk.quick_save {
+            if self.session.save_slot(1).is_ok() {
+                self.timeline.show_toast(
+                    if self.strings.zh { "已保存到槽位 1" } else { "Saved to Slot 1" },
+                    now,
+                );
+            }
+        }
+        if hk.quick_load {
+            if self.session.load_slot(1).is_ok() {
+                self.timeline.show_toast(
+                    if self.strings.zh { "已读取槽位 1" } else { "Loaded Slot 1" },
+                    now,
+                );
+            }
+        }
+        if hk.take_screenshot {
+            if let Ok(p) = self.session.export_screenshot() {
+                self.timeline.show_toast(
+                    format!("PNG: {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                    now,
+                );
+            }
+        }
+
+        // Mode-specific controls & emulation step.
+        let mut active_speed = 1.0f32;
+        match self.session.mode {
+            PlayMode::Live => {
+                if hk.r2_pressed && self.session.config.r2_action == R2Action::Rewind {
+                    let _ = self.session.enter_rewind();
+                } else if sys_focused {
+                    if self.bullet_toggled
+                        || (hk.r2_held && self.session.config.r2_action == R2Action::BulletTime)
+                    {
+                        active_speed = self.session.config.bullet_speed;
+                    } else if hk.r2_held && self.session.config.r2_action == R2Action::FastForward {
+                        active_speed = self.session.config.fast_forward_speed;
+                    }
+                    let bits = self.controls.to_libretro_bits()
+                        | scripted_bits_at(&self.opts.script, self.tick_index);
+                    #[cfg(target_os = "emscripten")]
+                    if self.tick_index == 0 {
+                        println!("[rag-web] frame0:step");
+                    }
+                    self.session.step_display_tick(step_dt, bits, active_speed);
+                    #[cfg(target_os = "emscripten")]
+                    if self.tick_index == 0 {
+                        println!("[rag-web] frame0:step-done");
+                    }
+                    if let Some((strong, weak)) = self.session.core.take_rumble() {
+                        self.controls.rumble(strong, weak, 120);
+                    }
+                }
+            }
+            PlayMode::RewindScrub => {
+                let n = self.session.rewind.len();
+                if n > 0 {
+                    if self.controls.nav(GButton::Left) {
+                        self.session.scrub_index = self.session.scrub_index.saturating_sub(1);
+                    }
+                    if self.controls.nav(GButton::Right) {
+                        self.session.scrub_index = (self.session.scrub_index + 1).min(n - 1);
+                    }
+                    if self.controls.pressed(GButton::A) {
+                        let _ = self.session.confirm_rewind();
+                    } else if self.controls.pressed(GButton::B) {
+                        self.session.cancel_rewind();
+                    }
+                } else {
+                    self.session.cancel_rewind();
+                }
+            }
+            PlayMode::Replay => {
+                if self.controls.pressed(GButton::A) {
+                    self.session.takeover_replay();
+                    self.timeline.show_toast(
+                        if self.strings.zh { "已接管当前帧续打！" } else { "Took over live play!" },
+                        now,
+                    );
+                } else if self.controls.pressed(GButton::B) {
+                    self.session.cancel_replay();
+                } else if self.controls.pressed(GButton::X) {
+                    if let Some(pb) = self.session.replay_play.as_mut() {
+                        pb.speed = if pb.speed < 0.75 { 1.0 } else { 0.5 };
+                    }
+                }
+                if self.session.mode == PlayMode::Replay && sys_focused {
+                    active_speed = self.session.replay_play.as_ref().map_or(1.0, |p| p.speed);
+                    self.session.step_display_tick(step_dt, 0, active_speed);
+                }
+            }
+            PlayMode::Paused => {}
+        }
+
+        // Hold Gizlet OS power awake lease only while actively playing/replaying.
+        self.power.set_awake(
+            sys_focused && matches!(self.session.mode, PlayMode::Live | PlayMode::Replay),
+        );
+
+        // Pump 48 kHz stereo audio stream.
+        let mute_audio = !sys_focused || matches!(self.session.mode, PlayMode::Paused | PlayMode::RewindScrub);
+        self.audio.push_and_pump(&self.session.audio_out, mute_audio);
+
+        // Pre-pass GPU texture uploads BEFORE BeginDrawing() (keeps Mali-G31 single render pass).
+        #[cfg(target_os = "emscripten")]
+        if self.tick_index == 0 {
+            println!("[rag-web] frame0:upload");
+        }
+        self.stage.upload(
+            &self.session.video,
+            &self.session.layers,
+            self.session.config.display_mode,
+        );
+        if self.session.mode == PlayMode::RewindScrub {
+            self.timeline
+                .prepare_rewind(&self.session.rewind, self.session.scrub_index);
+        }
+        self.painter.resize();
+        self.painter.begin_frame();
+        self.painter.images.poll(now);
+
+        let move_in = self.controls.parallax_move();
+        let light_in = self.controls.light_vector(self.stage.last_viewport);
+        if let Some((tx, ty)) = self.opts.hd2d_tilt {
+            self.stage.set_tilt_immediate(tx, ty);
+        }
+
+        let render_params = RenderParams {
+            core: self.session.core_id,
+            mode: self.session.config.display_mode,
+            gb_palette: self.session.config.gb_palette,
+            gb_is_dmg: self.session.is_dmg_gb(),
+            hd2d_depth: self.session.config.hd2d_depth,
+            lcd_ghosting: self.session.config.lcd_ghosting,
+            aspect_ratio: self.session.aspect_ratio(),
+            move_input: move_in,
+            light_input: light_in,
+            dt,
+        };
+
+        let mut overlay_msgs = Vec::new();
+        let replay_progress = self
+            .session
+            .replay_play
+            .as_ref()
+            .map(|pb| (pb.progress(), pb.remaining_seconds(self.session.fps())));
+
+        unsafe { ffi::BeginDrawing() };
+
+        // 1. Game stage (L1 filters or L2 HD-2D layered theater)
+        self.stage
+            .draw(&self.session.video, &self.session.layers, render_params);
+
+        // 2. Native rayui L2 overlay menu (when paused) OR lightweight HUD pills / Rewind Timeline
+        if self.session.mode == PlayMode::Paused {
+            let ui_in = self.controls.to_rayui_input(self.painter.scale);
+            overlay_msgs = self.overlay.process_and_draw(
+                &mut self.painter,
+                &self.session,
+                &self.strings,
+                &ui_in,
+                self.controls.swap_ab,
+                now,
+                dt,
+            );
+        } else {
+            self.timeline.draw(
+                &mut self.painter,
+                &self.strings,
+                self.session.mode,
+                &self.session.rewind,
+                self.session.scrub_index,
+                self.session.fps(),
+                active_speed,
+                replay_progress,
+                hk.exit_hold_progress,
+                self.stage.last_viewport,
+                now,
+            );
+        }
+
+        // Capture rendered framebuffer to PNG if requested at `--max-frames`.
+        let reached_max = self
+            .opts
+            .max_frames
+            .is_some_and(|m| self.tick_index + 1 >= m);
+        if reached_max && !self.captured {
+            if let Some(ref cap_path) = self.opts.capture_path {
+                unsafe {
+                    ffi::rlDrawRenderBatchActive();
+                    let img = ffi::LoadImageFromScreen();
+                    if let Some(parent) = cap_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(c) = CString::new(cap_path.to_string_lossy().as_bytes()) {
+                        ffi::ExportImage(img, c.as_ptr());
+                    }
+                    ffi::UnloadImage(img);
+                }
+                self.captured = true;
+            }
+        }
+
+        unsafe { ffi::EndDrawing() };
+        #[cfg(target_os = "emscripten")]
+        if self.tick_index == 0 {
+            println!("[rag-web] frame0:draw-done");
+        }
+
+        for msg in overlay_msgs {
+            if let Some(toast) =
+                apply_overlay_msg(msg, &mut self.session, &self.strings, &mut self.want_quit)
+            {
+                self.timeline.show_toast(toast, now);
+            }
+        }
+
+        #[cfg(target_os = "emscripten")]
+        if self.tick_index == 0 {
+            let core_c = CString::new(self.session.core_id.canonical_name()).unwrap_or_default();
+            let mode_c = CString::new(self.session.config.display_mode.as_str()).unwrap_or_default();
+            unsafe {
+                extern "C" {
+                    fn rag_web_notify_ready(
+                        core: *const std::ffi::c_char,
+                        mode: *const std::ffi::c_char,
+                    );
+                }
+                rag_web_notify_ready(core_c.as_ptr(), mode_c.as_ptr());
+            }
+        }
+
+        self.tick_index += 1;
+
+        #[cfg(target_os = "emscripten")]
+        if self.tick_index % 300 == 0 {
+            self.browser_checkpoint();
+        }
+
+        if reached_max || self.want_quit {
+            return false;
+        }
+        true
+    }
+
+    #[cfg(target_os = "emscripten")]
+    fn browser_checkpoint(&mut self) {
+        self.session.checkpoint_live_progress();
+        unsafe {
+            extern "C" {
+                fn rag_web_flush_saves();
+            }
+            rag_web_flush_saves();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.power.set_awake(false);
+        self.session.shutdown_save();
+        #[cfg(target_os = "emscripten")]
+        unsafe {
+            extern "C" {
+                fn rag_web_flush_saves();
+            }
+            rag_web_flush_saves();
+        }
+    }
+}
+
+impl Drop for RagApp {
+    fn drop(&mut self) {
+        #[cfg(not(target_os = "emscripten"))]
+        if let Some(batch) = self.batch.take() {
+            unsafe {
+                ffi::rlSetRenderBatchActive(std::ptr::null_mut());
+                ffi::rlUnloadRenderBatch(*batch);
+            }
+        }
+        unsafe {
+            if ffi::IsWindowReady() {
+                ffi::CloseWindow();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "emscripten")]
+fn browser_viewport_size() -> (i32, i32) {
+    extern "C" {
+        fn rag_web_screen_pixels(axis: i32) -> i32;
+    }
+    unsafe { (rag_web_screen_pixels(0).max(320), rag_web_screen_pixels(1).max(240)) }
+}
+
+#[cfg(target_os = "emscripten")]
+fn browser_active() -> bool {
+    extern "C" {
+        fn emscripten_run_script_int(script: *const std::ffi::c_char) -> i32;
+    }
+    let s = c"globalThis.gizletInput?.active ? (globalThis.gizletInput.active() ? 1 : 0) : 1";
+    unsafe { emscripten_run_script_int(s.as_ptr()) == 1 }
+}
+
+#[cfg(target_os = "emscripten")]
+mod em_loop {
+    use super::RagApp;
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::os::raw::c_int;
+
+    thread_local! {
+        static ACTIVE_APP: Cell<*mut RagApp> = const { Cell::new(std::ptr::null_mut()) };
+        static IN_TICK: Cell<bool> = const { Cell::new(false) };
+    }
+
+    extern "C" {
+        fn emscripten_cancel_main_loop();
+        fn emscripten_set_main_loop_arg(
+            func: extern "C" fn(*mut c_void),
+            arg: *mut c_void,
+            fps: c_int,
+            simulate_infinite_loop: c_int,
+        );
+    }
+
+    /// Invoked by browser `pagehide` / `visibilitychange` (hidden) listeners in `player.js`
+    /// so ordinary page reloads and tab closes persist `auto.state` and SRAM synchronously.
+    #[no_mangle]
+    pub extern "C" fn rag_web_checkpoint() {
+        if IN_TICK.with(|c| c.get()) {
+            return;
+        }
+        ACTIVE_APP.with(|cell| {
+            let ptr = cell.get();
+            if !ptr.is_null() {
+                let app = unsafe { &mut *ptr };
+                app.browser_checkpoint();
+            }
+        });
+    }
+
+    extern "C" fn tick(arg: *mut c_void) {
+        IN_TICK.with(|c| c.set(true));
+        let app = unsafe { &mut *(arg as *mut RagApp) };
+        let keep_going = app.frame();
+        IN_TICK.with(|c| c.set(false));
+        if !keep_going {
+            ACTIVE_APP.with(|cell| cell.set(std::ptr::null_mut()));
+            app.shutdown();
+            unsafe {
+                emscripten_cancel_main_loop();
+                drop(Box::from_raw(arg as *mut RagApp));
+            }
+        }
+    }
+
+    pub fn run(app: RagApp) {
+        let ptr = Box::into_raw(Box::new(app));
+        ACTIVE_APP.with(|cell| cell.set(ptr));
+        unsafe { emscripten_set_main_loop_arg(tick, ptr as *mut c_void, 0, 1) };
+    }
+}
+
+fn main() {
+    install_signal_handlers();
+    let opts = match parse_cli() {
+        Ok(Some(o)) => o,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("rag: {e}");
+            std::process::exit(2);
+        }
+    };
+
+    if opts.headless {
+        if let Err(e) = run_headless(&opts) {
+            eprintln!("rag: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let app = match RagApp::init(opts) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("rag: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    #[cfg(target_os = "emscripten")]
+    {
+        em_loop::run(app);
+    }
+    #[cfg(not(target_os = "emscripten"))]
+    {
+        let mut app = app;
+        while app.frame() {}
+        app.shutdown();
+    }
+}

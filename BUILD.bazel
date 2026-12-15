@@ -1,0 +1,14 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "gizlet.toml",
+    "include/gizlet_layers.h",
+    "cores/cores.lock.json",
+    "cores/patches/nestopia-gizlet-layers.patch",
+    "cores/patches/gambatte-gizlet-layers.patch",
+    "cores/patches/mgba-gizlet-layers.patch",
+    "cores/info/nestopia_libretro.info",
+    "cores/info/gambatte_libretro.info",
+    "cores/info/mgba_libretro.info",
+])

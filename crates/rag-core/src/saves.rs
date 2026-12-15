@@ -1,0 +1,418 @@
+//! Per-game persistent storage layout under `/save` (`GIZLET_SAVE_DIR`):
+//! - `/save/saves/<stem>.srm`       (RetroArch-compatible battery SRAM)
+//! - `/save/states/auto.{state,png}` (exit auto-resume state + screenshot)
+//! - `/save/states/slot1..4.{state,png,json}` (4 manual screenshot save slots)
+//! - `/save/screenshots/*.png`
+//! - `/save/replays/*.rgr`
+//! - `/save/cheats/<stem>.cht`
+//! - `/save/rag.json`               (per-game RAG display/audio/input config)
+//! - `/save/meta.json`              (playtime & session telemetry)
+
+use crate::core_id::CoreId;
+use crate::replay::write_png_rgba;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MANUAL_SLOTS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayModeId {
+    SharpPixel,
+    LightCrt,
+    GbMicroRelief,
+    GbaLcd,
+    Hd2dStatic,
+    Hd2dDynamic,
+}
+
+impl DisplayModeId {
+    pub fn default_for(core: CoreId) -> Self {
+        match core {
+            CoreId::Nestopia => DisplayModeId::Hd2dDynamic,
+            CoreId::Gambatte => DisplayModeId::GbMicroRelief,
+            CoreId::Mgba => DisplayModeId::Hd2dDynamic,
+        }
+    }
+
+    pub fn is_hd2d(self) -> bool {
+        matches!(self, DisplayModeId::Hd2dStatic | DisplayModeId::Hd2dDynamic)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DisplayModeId::SharpPixel => "sharp-pixel",
+            DisplayModeId::LightCrt => "light-crt",
+            DisplayModeId::GbMicroRelief => "gb-micro-relief",
+            DisplayModeId::GbaLcd => "gba-lcd",
+            DisplayModeId::Hd2dStatic => "hd2d-static",
+            DisplayModeId::Hd2dDynamic => "hd2d-dynamic",
+        }
+    }
+
+    pub fn cycle_next(self, core: CoreId) -> Self {
+        let list = Self::modes_for(core);
+        let pos = list.iter().position(|&m| m == self).unwrap_or(0);
+        list[(pos + 1) % list.len()]
+    }
+
+    pub fn modes_for(core: CoreId) -> &'static [DisplayModeId] {
+        match core {
+            CoreId::Nestopia => &[
+                DisplayModeId::SharpPixel,
+                DisplayModeId::LightCrt,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::Hd2dDynamic,
+            ],
+            CoreId::Gambatte => &[
+                DisplayModeId::SharpPixel,
+                DisplayModeId::GbMicroRelief,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::Hd2dDynamic,
+            ],
+            CoreId::Mgba => &[
+                DisplayModeId::SharpPixel,
+                DisplayModeId::GbaLcd,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::Hd2dDynamic,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GbPaletteId {
+    DmgGreen,
+    PocketOlive,
+    GbLightCyan,
+    ClassicGray,
+}
+
+impl GbPaletteId {
+    pub const ALL: [GbPaletteId; 4] = [
+        GbPaletteId::DmgGreen,
+        GbPaletteId::PocketOlive,
+        GbPaletteId::GbLightCyan,
+        GbPaletteId::ClassicGray,
+    ];
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesPaletteId {
+    Canonical,
+    Consumer,
+    PvmRgb,
+    SonyCxa,
+}
+
+impl NesPaletteId {
+    pub const ALL: [NesPaletteId; 4] = [
+        NesPaletteId::Canonical,
+        NesPaletteId::Consumer,
+        NesPaletteId::PvmRgb,
+        NesPaletteId::SonyCxa,
+    ];
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    pub fn nestopia_option_value(self) -> &'static str {
+        match self {
+            NesPaletteId::Canonical => "canonical",
+            NesPaletteId::Consumer => "consumer",
+            NesPaletteId::PvmRgb => "rgb",
+            NesPaletteId::SonyCxa => "cxa2025as",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum R2Action {
+    FastForward,
+    BulletTime,
+    Rewind,
+}
+
+impl R2Action {
+    pub fn next(self) -> Self {
+        match self {
+            R2Action::FastForward => R2Action::BulletTime,
+            R2Action::BulletTime => R2Action::Rewind,
+            R2Action::Rewind => R2Action::FastForward,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RagConfig {
+    pub display_mode: DisplayModeId,
+    pub hd2d_depth: f32,
+    pub gb_palette: GbPaletteId,
+    pub nes_palette: NesPaletteId,
+    pub bullet_speed: f32,
+    pub fast_forward_speed: f32,
+    pub r2_action: R2Action,
+    pub rewind_enabled: bool,
+    pub run_ahead: bool,
+    pub auto_resume: bool,
+    pub lcd_ghosting: bool,
+    pub volume: f32,
+}
+
+impl Default for RagConfig {
+    fn default() -> Self {
+        Self {
+            display_mode: DisplayModeId::Hd2dDynamic,
+            hd2d_depth: 1.0,
+            gb_palette: GbPaletteId::DmgGreen,
+            nes_palette: NesPaletteId::Canonical,
+            bullet_speed: 0.35,
+            fast_forward_speed: 3.0,
+            r2_action: R2Action::FastForward,
+            rewind_enabled: true,
+            run_ahead: true,
+            auto_resume: true,
+            lcd_ghosting: true,
+            volume: 1.0,
+        }
+    }
+}
+
+impl RagConfig {
+    pub fn default_for(core: CoreId) -> Self {
+        Self {
+            display_mode: DisplayModeId::default_for(core),
+            run_ahead: core.default_run_ahead(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameMeta {
+    pub rom_name: String,
+    pub core: String,
+    pub play_seconds: u64,
+    pub launch_count: u64,
+    pub last_played_unix: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SlotInfo {
+    /// 0 = auto, 1..=4 = manual slots.
+    pub slot: usize,
+    pub exists: bool,
+    pub updated_unix: u64,
+    pub state_path: PathBuf,
+    pub thumb_path: PathBuf,
+}
+
+pub struct SaveStore {
+    pub root: PathBuf,
+    pub rom_stem: String,
+}
+
+impl SaveStore {
+    pub fn new(root: PathBuf, rom_stem: String) -> Self {
+        let store = Self { root, rom_stem };
+        store.ensure_dirs();
+        store
+    }
+
+    pub fn ensure_dirs(&self) {
+        for sub in ["saves", "states", "system", "screenshots", "replays", "cheats", "logs"] {
+            let _ = std::fs::create_dir_all(self.root.join(sub));
+        }
+    }
+
+    pub fn saves_dir(&self) -> PathBuf {
+        self.root.join("saves")
+    }
+
+    pub fn system_dir(&self) -> PathBuf {
+        self.root.join("system")
+    }
+
+    pub fn states_dir(&self) -> PathBuf {
+        self.root.join("states")
+    }
+
+    pub fn screenshots_dir(&self) -> PathBuf {
+        self.root.join("screenshots")
+    }
+
+    pub fn replays_dir(&self) -> PathBuf {
+        self.root.join("replays")
+    }
+
+    pub fn srm_path(&self) -> PathBuf {
+        self.saves_dir().join(format!("{}.srm", self.rom_stem))
+    }
+
+    pub fn rtc_path(&self) -> PathBuf {
+        self.saves_dir().join(format!("{}.rtc", self.rom_stem))
+    }
+
+    pub fn cheats_path(&self) -> PathBuf {
+        self.root.join("cheats").join(format!("{}.cht", self.rom_stem))
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("rag.json")
+    }
+
+    pub fn meta_path(&self) -> PathBuf {
+        self.root.join("meta.json")
+    }
+
+    pub fn state_path(&self, slot: usize) -> PathBuf {
+        if slot == 0 {
+            self.states_dir().join("auto.state")
+        } else {
+            self.states_dir().join(format!("slot{slot}.state"))
+        }
+    }
+
+    pub fn thumb_path(&self, slot: usize) -> PathBuf {
+        if slot == 0 {
+            self.states_dir().join("auto.png")
+        } else {
+            self.states_dir().join(format!("slot{slot}.png"))
+        }
+    }
+
+    pub fn load_config(&self, core: CoreId) -> RagConfig {
+        std::fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| RagConfig::default_for(core))
+    }
+
+    pub fn save_config(&self, cfg: &RagConfig) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(cfg)
+            .map_err(|e| format!("failed serializing rag.json: {e}"))?;
+        atomic_write(&self.config_path(), json.as_bytes())
+    }
+
+    pub fn load_meta(&self, rom_name: &str, core: CoreId) -> GameMeta {
+        let mut meta: GameMeta = std::fs::read_to_string(self.meta_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if meta.rom_name.is_empty() {
+            meta.rom_name = rom_name.to_string();
+        }
+        meta.core = core.canonical_name().to_string();
+        meta
+    }
+
+    pub fn save_meta(&self, meta: &GameMeta) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(meta)
+            .map_err(|e| format!("failed serializing meta.json: {e}"))?;
+        atomic_write(&self.meta_path(), json.as_bytes())
+    }
+
+    pub fn load_sram(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.srm_path()).ok()
+    }
+
+    pub fn save_sram(&self, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        atomic_write(&self.srm_path(), data)
+    }
+
+    pub fn load_rtc(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.rtc_path()).ok()
+    }
+
+    pub fn save_rtc(&self, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        atomic_write(&self.rtc_path(), data)
+    }
+
+    pub fn write_slot(
+        &self,
+        slot: usize,
+        raw_state: &[u8],
+        frame_rgba: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        let compressed = lz4_flex::compress_prepend_size(raw_state);
+        atomic_write(&self.state_path(slot), &compressed)?;
+        if w > 0 && h > 0 && frame_rgba.len() >= (w as usize) * (h as usize) * 4 {
+            let _ = write_png_rgba(&self.thumb_path(slot), w, h, frame_rgba);
+        }
+        Ok(())
+    }
+
+    pub fn read_slot(&self, slot: usize) -> Option<Vec<u8>> {
+        let bytes = std::fs::read(self.state_path(slot)).ok()?;
+        lz4_flex::decompress_size_prepended(&bytes).ok().or(Some(bytes))
+    }
+
+    pub fn slot_info(&self, slot: usize) -> SlotInfo {
+        let state_path = self.state_path(slot);
+        let thumb_path = self.thumb_path(slot);
+        let meta = std::fs::metadata(&state_path).ok();
+        let exists = meta.as_ref().is_some_and(|m| m.is_file() && m.len() > 0);
+        let updated_unix = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        SlotInfo {
+            slot,
+            exists,
+            updated_unix,
+            state_path,
+            thumb_path,
+        }
+    }
+
+    pub fn all_slots(&self) -> Vec<SlotInfo> {
+        (0..=MANUAL_SLOTS).map(|s| self.slot_info(s)).collect()
+    }
+
+    pub fn next_screenshot_path(&self) -> PathBuf {
+        let ts = now_unix();
+        self.screenshots_dir().join(format!("{}-{ts}.png", self.rom_stem))
+    }
+
+    pub fn next_replay_path(&self) -> PathBuf {
+        let ts = now_unix();
+        self.replays_dir().join(format!("{}-{ts}.rgr", self.rom_stem))
+    }
+}
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed creating dir {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).map_err(|e| format!("failed writing {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("failed renaming {}: {e}", path.display()))
+}

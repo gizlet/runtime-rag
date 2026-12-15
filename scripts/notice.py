@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Writes NOTICE.md for io.gizlet.runtime-rag from cores/cores.lock.json and runtime/sources.lock.json.
+
+Usage: notice.py CORES_LOCK SOURCES_LOCK DOC_DIR VERSION OUTPUT_MD
+"""
+
+import json
+from pathlib import Path
+import sys
+
+
+def main() -> None:
+    if len(sys.argv) != 6:
+        sys.exit(f"usage: {sys.argv[0]} CORES_LOCK SOURCES_LOCK DOC_DIR VERSION OUTPUT_MD")
+
+    cores_lock_path, sources_lock_path, doc_dir, version, output = (
+        Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+    )
+    cores_lock = json.loads(cores_lock_path.read_text(encoding="utf-8"))
+    sources_lock = json.loads(sources_lock_path.read_text(encoding="utf-8"))
+    snapshot = sources_lock["snapshot"]
+    release = f"https://github.com/gizlet/runtime-rag/releases/tag/v{version}"
+
+    installed_docs = sorted(p.name for p in doc_dir.iterdir() if p.is_dir()) if doc_dir.is_dir() else []
+    lines = [
+        f"# RAG · Retro Again Runtime {version} for Gizlet OS: notices",
+        "",
+        "This Schema 3 `kind = \"runtime\"` package contains the native Rust `rag` frontend",
+        "(MIT License), the static ARM64 `bin/launch` container runner (MIT License), and three",
+        "free libretro cores patched with Gizlet's PPU layer separation extension",
+        "(`include/gizlet_layers.h`): `nestopia` (NES/FC), `gambatte` (GB/GBC), and `mgba` (GBA).",
+        "",
+        "It reuses Gizlet OS Runtime 1 (`libc6`, `libraylib.so.600`, Mesa, ALSA, `libudev1`,",
+        "`libstdc++6`, `libgcc-s1`, `zlib1g`, `libzstd1`, `libfreetype6`, `libpng16-16t64`) and",
+        "contains no games, BIOS/firmware files, or copyrighted game artwork.",
+        "",
+        "Each core keeps its upstream open-source license (GPL-2.0-or-later for `nestopia` and",
+        "`gambatte`, MPL-2.0 for `mgba`, BSD-3-Clause for bundled `libinih`). The full copyright",
+        "and license texts are preserved inside `runtime.sqfs` under `/usr/share/doc/<name>/copyright`.",
+        "",
+        "## Corresponding source",
+        "",
+        f"The complete corresponding source is attached to {release} as",
+        f"`io.gizlet.runtime-rag-{version}-source.tar`: every upstream core archive listed below,",
+        f"Debian `forky` (`{snapshot}`) `glibc` source for static `bin/launch`, all Gizlet PPU",
+        "layer patches (`cores/patches/*.patch`), the Rust frontend sources, the C runner sources,",
+        "and all Bazel/Debian lockfiles.",
+        "",
+        "## Shipped cores and third-party components",
+        "",
+        "| Component | Version | License | SHA-256 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for entry in cores_lock.get("cores", []) + cores_lock.get("bundled_deps", []):
+        lines.append(
+            f"| {entry['name']} | {entry['version']} | {entry['license']} | `{entry['sha256']}` |"
+        )
+    for src in sources_lock.get("debian_sources", []):
+        lines.append(
+            f"| {src['name']} (Debian forky) | {src['version']} | LGPL-2.1-or-later | see `sources.lock.json` |"
+        )
+    lines += [
+        "| gizlet/rayui (embedded UI library) | v0.6.0 | MIT | `licenses/rayui-MIT.txt` |",
+        "| gizlet/device-input (embedded input library) | v2.1.0 | MIT | `licenses/gizlet-device-input-MIT.txt` |",
+        "| Inter font (embedded via rayui) | bundled | OFL-1.1 | `licenses/Inter-OFL.txt` |",
+        "| Space Grotesk font (embedded via rayui) | bundled | OFL-1.1 | `licenses/SpaceGrotesk-OFL.txt` |",
+        "| DroidSansFallback font (embedded via rayui) | bundled | Apache-2.0 | `licenses/DroidSansFallback-LICENSE.txt` |",
+    ]
+
+    if installed_docs:
+        lines += [
+            "",
+            "## License texts inside `runtime.sqfs`",
+            "",
+            *[f"- `/usr/share/doc/{name}/copyright`" for name in installed_docs],
+        ]
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

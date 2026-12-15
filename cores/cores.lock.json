@@ -1,0 +1,55 @@
+{
+  "debian_snapshot": "20261208T000000Z",
+  "cores": [
+    {
+      "name": "nestopia",
+      "system": "NES / FC",
+      "version": "1.53.2+gitd071ee07",
+      "license": "GPL-2.0-or-later",
+      "filename": "nestopia-d071ee07.tar.gz",
+      "urls": [
+        "https://github.com/libretro/nestopia/archive/d071ee07c39b5501bb7de5122beae05e11649fc6.tar.gz"
+      ],
+      "sha256": "d299095af1da260e3b57d0319a7313af4f8badbd701e91e9cce5774ea421f6b4",
+      "patch": "cores/patches/nestopia-gizlet-layers.patch"
+    },
+    {
+      "name": "gambatte",
+      "system": "GB / GBC",
+      "version": "0.5.0+gitc29be25d",
+      "license": "GPL-2.0-or-later",
+      "filename": "gambatte-c29be25d.tar.gz",
+      "urls": [
+        "https://github.com/libretro/gambatte-libretro/archive/c29be25df4e65241cb91830f138e2ef93a4cbdbd.tar.gz"
+      ],
+      "sha256": "23de2a25553a6edba460f88100c40c15e07734700b21fc88cd1e6f411bbb1068",
+      "patch": "cores/patches/gambatte-gizlet-layers.patch"
+    },
+    {
+      "name": "mgba",
+      "system": "GBA",
+      "version": "0.10.5+dfsg",
+      "license": "MPL-2.0",
+      "filename": "mgba_0.10.5+dfsg.orig.tar.xz",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/m/mgba/mgba_0.10.5%2Bdfsg.orig.tar.xz",
+        "https://deb.debian.org/debian/pool/main/m/mgba/mgba_0.10.5%2Bdfsg.orig.tar.xz"
+      ],
+      "sha256": "8aee6705d2dd0fa1cbfdba2c2c475f630001d855b384849a1a6288e9aa376680",
+      "patch": "cores/patches/mgba-gizlet-layers.patch"
+    }
+  ],
+  "bundled_deps": [
+    {
+      "name": "libinih",
+      "version": "63",
+      "license": "BSD-3-Clause",
+      "filename": "libinih_63.orig.tar.gz",
+      "urls": [
+        "https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/libi/libinih/libinih_63.orig.tar.gz",
+        "https://deb.debian.org/debian/pool/main/libi/libinih/libinih_63.orig.tar.gz"
+      ],
+      "sha256": "5d7967de62c5bfdc4f9f5ab06ce44c9e498bae021c7dac5792c0696e76aa9963"
+    }
+  ]
+}
