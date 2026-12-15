@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Fetch, verify SHA-256, patch (--fuzz=0), and compile the 3 RAG libretro cores.
+
+Supports:
+  - macOS (aarch64-apple-darwin, x86_64-apple-darwin) -> *_libretro.dylib
+  - Windows (x86_64-pc-windows-msvc) -> *_libretro.dll
+  - Linux ARM64 (aarch64-unknown-linux-gnu) -> *_libretro.so
+  - WASM Emscripten (wasm32-unknown-emscripten) -> lib*_libretro.a (static archives)
+
+Usage:
+  build_cores.py --out DIR [--target TARGET] [--cores nestopia,gambatte,mgba]
+                 [--cache-dir DIR] [--work-dir DIR]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from urllib.request import Request, urlopen
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch_verified(urls: list[str], expected_sha: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file() and sha256_file(dest) == expected_sha:
+        return dest
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    last_err = None
+    for url in urls:
+        for attempt in range(3):
+            try:
+                print(f"[cores] Downloading {dest.name} from {url} ...", flush=True)
+                req = Request(url, headers={"User-Agent": "gizlet-runtime-rag/0.1"})
+                with urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
+                    shutil.copyfileobj(resp, out)
+                got = sha256_file(tmp)
+                if got != expected_sha:
+                    tmp.unlink(missing_ok=True)
+                    raise ValueError(f"SHA-256 mismatch for {dest.name}: got {got}, want {expected_sha}")
+                tmp.replace(dest)
+                return dest
+            except Exception as exc:
+                tmp.unlink(missing_ok=True)
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"Failed downloading {dest.name}: {last_err}")
+
+
+def extract_strip1(archive: Path, dest: Path) -> None:
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:*") as tf:
+        members = tf.getmembers()
+        for m in members:
+            parts = Path(m.name).parts
+            if len(parts) <= 1:
+                continue
+            rel = Path(*parts[1:])
+            if rel.is_absolute() or ".." in rel.parts:
+                continue
+            target = dest / rel
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(m)
+                if src is not None:
+                    with src, target.open("wb") as out:
+                        shutil.copyfileobj(src, out)
+
+
+def apply_patch_fuzz0(src_dir: Path, patch_file: Path) -> None:
+    """Apply a unified diff strictly with zero fuzz. Uses `patch` or `git apply`."""
+    patch_bin = shutil.which("patch")
+    if patch_bin:
+        with patch_file.open("rb") as pf:
+            res = subprocess.run(
+                [patch_bin, "--batch", "-d", str(src_dir), "-p1", "--fuzz=0"],
+                stdin=pf,
+                capture_output=True,
+            )
+            if res.returncode == 0:
+                return
+            sys.stderr.write(res.stderr.decode(errors="replace"))
+            sys.stderr.write(res.stdout.decode(errors="replace"))
+            raise RuntimeError(f"patch failed on {src_dir} with {patch_file}")
+    # Fallback (e.g. Windows runners with Git for Windows): git apply --C=0
+    git_bin = shutil.which("git")
+    if not git_bin:
+        raise RuntimeError("Neither `patch` nor `git` found in PATH")
+    res = subprocess.run(
+        [git_bin, "apply", "--directory", str(src_dir), "-p1", "--unidiff-zero", str(patch_file)],
+        capture_output=True,
+    )
+    if res.returncode != 0:
+        # Try with cwd=src_dir (git apply outside a git repo supports --unsafe-paths / cwd)
+        res2 = subprocess.run(
+            [git_bin, "apply", "-p1", str(patch_file.resolve())],
+            cwd=str(src_dir),
+            capture_output=True,
+        )
+        if res2.returncode != 0:
+            sys.stderr.write(res2.stderr.decode(errors="replace"))
+            raise RuntimeError(f"git apply failed on {src_dir} with {patch_file}")
+
+
+def run_cmd(cmd: list[str], env: dict | None = None) -> None:
+    print("+", " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True, env=env)
+
+
+def find_built_artifact(build_dir: Path, stem: str, static: bool) -> Path:
+    if static:
+        patterns = [f"lib{stem}.a", f"{stem}.a", f"{stem}.lib"]
+    else:
+        patterns = [f"{stem}.so", f"{stem}.dylib", f"{stem}.dll", f"lib{stem}.so", f"lib{stem}.dylib"]
+    for pat in patterns:
+        matches = list(build_dir.rglob(pat))
+        if matches:
+            return matches[0]
+    raise FileNotFoundError(f"Could not locate built artifact for {stem} under {build_dir}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True, help="Output directory for built core artifacts")
+    ap.add_argument("--target", default="", help="Target triple (optional; defaults to host)")
+    ap.add_argument("--cores", default="nestopia,gambatte,mgba", help="Comma-separated core list")
+    ap.add_argument("--cache-dir", default="", help="Tarball download cache directory")
+    ap.add_argument("--work-dir", default="", help="Scratch build directory")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    args = ap.parse_args()
+
+    repo = Path(__file__).resolve().parent.parent
+    lock = json.loads((repo / "cores" / "cores.lock.json").read_text(encoding="utf-8"))
+    wanted = [c.strip() for c in args.cores.split(",") if c.strip()]
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cache_dir = Path(args.cache_dir).resolve() if args.cache_dir else (repo / ".cache" / "cores")
+    work_dir = Path(args.work_dir).resolve() if args.work_dir else (repo / "build" / "cores-work")
+    target = args.target.strip()
+    is_wasm = target == "wasm32-unknown-emscripten"
+    is_macos_x64 = target == "x86_64-apple-darwin"
+    is_macos_arm64 = target == "aarch64-apple-darwin"
+    is_msvc = target == "x86_64-pc-windows-msvc" or (not target and os.name == "nt")
+
+    tarballs: dict[str, Path] = {}
+    for entry in lock["cores"]:
+        if entry["name"] in wanted:
+            tarballs[entry["name"]] = fetch_verified(
+                entry["urls"], entry["sha256"], cache_dir / entry["filename"]
+            )
+    if "mgba" in wanted:
+        for dep in lock.get("bundled_deps", []):
+            tarballs[dep["name"]] = fetch_verified(
+                dep["urls"], dep["sha256"], cache_dir / dep["filename"]
+            )
+
+    src_root = work_dir / "src"
+    build_root = work_dir / f"cmake-{target or 'host'}"
+    src_root.mkdir(parents=True, exist_ok=True)
+    if build_root.exists():
+        shutil.rmtree(build_root)
+    build_root.mkdir(parents=True, exist_ok=True)
+
+    # Extract & patch requested cores
+    core_dirs: dict[str, Path] = {}
+    for entry in lock["cores"]:
+        name = entry["name"]
+        if name not in wanted:
+            continue
+        cdir = src_root / name
+        extract_strip1(tarballs[name], cdir)
+        apply_patch_fuzz0(cdir, repo / entry["patch"])
+        if name == "mgba":
+            inih_dir = cdir / "src" / "third-party" / "inih"
+            inih_tmp = src_root / "_libinih"
+            extract_strip1(tarballs["libinih"], inih_tmp)
+            inih_dir.mkdir(parents=True, exist_ok=True)
+            for fname in ("ini.c", "ini.h", "LICENSE.txt"):
+                src_f = inih_tmp / fname
+                if src_f.is_file():
+                    shutil.copy2(src_f, inih_dir / fname)
+        core_dirs[name] = cdir
+
+    cmake_prefix = []
+    if is_wasm:
+        emcmake = shutil.which("emcmake")
+        if not emcmake:
+            emsdk = os.environ.get("EMSDK", "")
+            cand = Path(emsdk) / "upstream" / "emscripten" / "emcmake"
+            emcmake = str(cand) if cand.is_file() else ""
+        if not emcmake:
+            raise RuntimeError("emcmake not found; activate Emscripten SDK before building WASM cores")
+        cmake_prefix = [emcmake]
+
+    common_cmake_flags = [
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DGIZLET_INCLUDE_DIR={repo / 'include'}",
+    ]
+    if is_macos_x64:
+        common_cmake_flags += ["-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"]
+    elif is_macos_arm64:
+        common_cmake_flags += ["-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"]
+    if is_msvc:
+        common_cmake_flags += ["-A", "x64"]
+
+    # Build Nestopia & Gambatte via cores/CMakeLists.txt
+    ng_targets = [c for c in ("nestopia", "gambatte") if c in wanted]
+    if ng_targets:
+        ng_build = build_root / "ng"
+        cfg = cmake_prefix + [
+            "cmake",
+            "-S", str(repo / "cores"),
+            "-B", str(ng_build),
+            f"-DRAG_CORE_STATIC={'ON' if is_wasm else 'OFF'}",
+        ] + common_cmake_flags
+        if "nestopia" in core_dirs:
+            cfg.append(f"-DNESTOPIA_SRC_DIR={core_dirs['nestopia']}")
+        if "gambatte" in core_dirs:
+            cfg.append(f"-DGAMBATTE_SRC_DIR={core_dirs['gambatte']}")
+        run_cmd(cfg)
+        for name in ng_targets:
+            bld = ["cmake", "--build", str(ng_build), "--target", f"{name}_libretro", "--parallel", str(args.jobs)]
+            if is_msvc:
+                bld += ["--config", "Release"]
+            run_cmd(bld)
+            art = find_built_artifact(ng_build, f"{name}_libretro", is_wasm)
+            dest_name = f"lib{name}_libretro.a" if is_wasm else art.name
+            shutil.copy2(art, out_dir / dest_name)
+            print(f"[cores] Built {out_dir / dest_name}", flush=True)
+
+    # Build mGBA via mGBA's own CMakeLists.txt
+    if "mgba" in core_dirs:
+        mgba_build = build_root / "mgba"
+        cfg = cmake_prefix + [
+            "cmake",
+            "-S", str(core_dirs["mgba"]),
+            "-B", str(mgba_build),
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+            "-DBUILD_LIBRETRO=ON",
+            f"-DLIBRETRO_STATIC={'ON' if is_wasm else 'OFF'}",
+            "-DBUILD_QT=OFF", "-DBUILD_SDL=OFF", "-DBUILD_PERF=OFF", "-DBUILD_PYTHON=OFF",
+            "-DBUILD_TEST=OFF", "-DBUILD_SUITE=OFF", "-DBUILD_CINEMA=OFF", "-DBUILD_ROM_TEST=OFF",
+            "-DBUILD_OPENEMU=OFF", "-DBUILD_GL=OFF", "-DBUILD_GLES2=OFF", "-DBUILD_GLES3=OFF",
+            "-DUSE_ZLIB=OFF", "-DUSE_LIBZIP=OFF", "-DUSE_PNG=OFF", "-DUSE_SQLITE3=OFF",
+            "-DUSE_ELF=OFF", "-DUSE_FFMPEG=OFF", "-DUSE_DISCORD_RPC=OFF",
+            "-DUSE_LUA=OFF", "-DUSE_LZMA=OFF", "-DUSE_MINIZIP=OFF", "-DUSE_EPOXY=OFF",
+            "-DENABLE_SCRIPTING=OFF", "-DUSE_GDB_STUB=OFF", "-DUSE_DEBUGGERS=OFF",
+            "-DM_CORE_GB=OFF", "-DM_CORE_GBA=ON",
+        ] + common_cmake_flags
+        if is_msvc:
+            cfg.append("-DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON")
+        run_cmd(cfg)
+        bld = ["cmake", "--build", str(mgba_build), "--target", "mgba_libretro", "--parallel", str(args.jobs)]
+        if is_msvc:
+            bld += ["--config", "Release"]
+        run_cmd(bld)
+        art = find_built_artifact(mgba_build, "mgba_libretro", is_wasm)
+        dest_name = "libmgba_libretro.a" if is_wasm else art.name
+        shutil.copy2(art, out_dir / dest_name)
+        print(f"[cores] Built {out_dir / dest_name}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

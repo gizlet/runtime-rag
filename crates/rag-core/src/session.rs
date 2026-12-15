@@ -1,0 +1,482 @@
+//! High-level emulator session uniting libretro core, Rewind ring, Highlight Replay,
+//! Run-Ahead, WSOLA audio stretching, battery SRAM, screenshot save slots, and cheats.
+
+use crate::cheats::CheatSet;
+use crate::core_id::CoreId;
+use crate::libretro::{LayerFrame, LibretroCore, VideoFrame};
+use crate::replay::{write_png_rgba, ReplayPlayback, ReplayRecorder, SEGMENT_FRAMES};
+use crate::rewind::RewindBuffer;
+use crate::rom::LoadedRom;
+use crate::saves::{now_unix, GameMeta, RagConfig, SaveStore};
+use crate::wsola::{StereoResampler, WsolaStretcher, OUTPUT_SAMPLE_RATE};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayMode {
+    Live,
+    Paused,
+    RewindScrub,
+    Replay,
+}
+
+pub struct EmulatorSession {
+    pub core_id: CoreId,
+    pub rom: LoadedRom,
+    pub core: LibretroCore,
+    pub store: SaveStore,
+    pub config: RagConfig,
+    pub meta: GameMeta,
+    pub cheats: CheatSet,
+    pub rewind: RewindBuffer,
+    pub replay_rec: ReplayRecorder,
+    pub replay_play: Option<ReplayPlayback>,
+    pub resampler: StereoResampler,
+    pub wsola: WsolaStretcher,
+    pub video: VideoFrame,
+    pub layers: LayerFrame,
+    pub audio_out: Vec<i16>,
+    raw_audio_scratch: Vec<i16>,
+    resampled_scratch: Vec<i16>,
+    pub mode: PlayMode,
+    pub frame_count: u64,
+    pub session_start_unix: u64,
+    /// Active speed multiplier (`0.25..=4.0`). `1.0` = normal, `< 1.0` = Bullet Time, `> 1.0` = Fast Forward.
+    pub active_speed: f32,
+    speed_accum: f32,
+    sram_dirty_frames: u32,
+    last_sram_hash: u64,
+    /// Temporary state saved before entering RewindScrub so B cancels back to exact present.
+    scrub_saved_state: Option<Vec<u8>>,
+    pub scrub_index: usize,
+}
+
+impl EmulatorSession {
+    #[cfg(not(target_os = "emscripten"))]
+    pub fn open_dynamic(
+        core_id: CoreId,
+        core_lib_path: &Path,
+        rom: LoadedRom,
+        save_dir: PathBuf,
+        verbose: bool,
+        allow_auto_resume: bool,
+    ) -> Result<Self, String> {
+        let store = SaveStore::new(save_dir, rom.stem.clone());
+        let core = LibretroCore::load_dynamic(
+            core_lib_path,
+            &store.system_dir(),
+            &store.saves_dir(),
+            verbose,
+        )?;
+        Self::finish_open(core_id, core, rom, store, allow_auto_resume)
+    }
+
+    #[cfg(feature = "static-core")]
+    pub fn open_static(
+        core_id: CoreId,
+        rom: LoadedRom,
+        save_dir: PathBuf,
+        verbose: bool,
+        allow_auto_resume: bool,
+    ) -> Result<Self, String> {
+        let store = SaveStore::new(save_dir, rom.stem.clone());
+        let core = LibretroCore::load_static(&store.system_dir(), &store.saves_dir(), verbose)?;
+        Self::finish_open(core_id, core, rom, store, allow_auto_resume)
+    }
+
+    fn finish_open(
+        core_id: CoreId,
+        mut core: LibretroCore,
+        rom: LoadedRom,
+        store: SaveStore,
+        allow_auto_resume: bool,
+    ) -> Result<Self, String> {
+        let config = store.load_config(core_id);
+        let mut meta = store.load_meta(&rom.stem, core_id);
+        meta.launch_count = meta.launch_count.saturating_add(1);
+        meta.last_played_unix = now_unix();
+        let _ = store.save_meta(&meta);
+
+        // Apply initial core variables before load_game.
+        if core_id == CoreId::Nestopia {
+            core.set_variable("nestopia_palette", config.nes_palette.nestopia_option_value());
+            core.set_variable("nestopia_blargg_ntsc_filter", "disabled");
+        } else if core_id == CoreId::Gambatte {
+            core.set_variable("gambatte_gb_colorization", "disabled");
+        }
+        core.set_layers_enabled(config.display_mode.is_hd2d());
+
+        let staging_dir = store.root.join("logs");
+        core.load_game(&rom.filename, &rom.data, &staging_dir)?;
+
+        // Restore RetroArch-compatible `/save/saves/<stem>.srm` battery SRAM.
+        let mut last_sram_hash = 0u64;
+        if let Some(sram) = store.load_sram() {
+            if core.write_sram(&sram) {
+                last_sram_hash = fnv1a_64(&sram);
+            }
+        }
+
+        // Load and apply cheats from `/save/cheats/<stem>.cht`.
+        let cheats = CheatSet::load_file(&store.cheats_path());
+        if !cheats.entries.is_empty() {
+            core.apply_cheats(&cheats.to_core_pairs());
+        }
+
+        // Auto-resume from `/save/states/auto.state` when enabled.
+        if allow_auto_resume && config.auto_resume {
+            if let Some(auto_state) = store.read_slot(0) {
+                let _ = core.unserialize(&auto_state);
+            }
+        }
+
+        let in_rate = core.av_info.timing.sample_rate;
+        let resampler = StereoResampler::new(
+            if in_rate >= 8000.0 { in_rate } else { 48_000.0 },
+            OUTPUT_SAMPLE_RATE as f64,
+        );
+
+        Ok(Self {
+            core_id,
+            rom,
+            core,
+            store,
+            config,
+            meta,
+            cheats,
+            rewind: RewindBuffer::default(),
+            replay_rec: ReplayRecorder::default(),
+            replay_play: None,
+            resampler,
+            wsola: WsolaStretcher::new(OUTPUT_SAMPLE_RATE),
+            video: VideoFrame::default(),
+            layers: LayerFrame::default(),
+            audio_out: Vec::with_capacity(4096),
+            raw_audio_scratch: Vec::with_capacity(4096),
+            resampled_scratch: Vec::with_capacity(4096),
+            mode: PlayMode::Live,
+            frame_count: 0,
+            session_start_unix: now_unix(),
+            active_speed: 1.0,
+            speed_accum: 0.0,
+            sram_dirty_frames: 0,
+            last_sram_hash,
+            scrub_saved_state: None,
+            scrub_index: 0,
+        })
+    }
+
+    pub fn fps(&self) -> f32 {
+        let f = self.core.av_info.timing.fps as f32;
+        if f >= 20.0 && f <= 120.0 { f } else { 60.0 }
+    }
+
+    pub fn aspect_ratio(&self) -> f32 {
+        let a = self.core.av_info.geometry.aspect_ratio;
+        if a > 0.5 && a < 3.0 {
+            a
+        } else {
+            self.core_id.default_aspect()
+        }
+    }
+
+    pub fn apply_palette_vars(&mut self) {
+        if self.core_id == CoreId::Nestopia {
+            self.core.set_variable(
+                "nestopia_palette",
+                self.config.nes_palette.nestopia_option_value(),
+            );
+        }
+    }
+
+    pub fn set_display_mode(&mut self, mode: crate::saves::DisplayModeId) {
+        self.config.display_mode = mode;
+        self.core.set_layers_enabled(mode.is_hd2d());
+        let _ = self.store.save_config(&self.config);
+    }
+
+    pub fn toggle_cheat(&mut self, idx: usize) {
+        if let Some(c) = self.cheats.entries.get_mut(idx) {
+            c.enabled = !c.enabled;
+            self.core.apply_cheats(&self.cheats.to_core_pairs());
+            let _ = self.store.save_cheats_file(&self.cheats);
+        }
+    }
+
+    /// Step the emulator for one display tick (60 Hz) given Player 1 libretro joypad bits.
+    /// Produces updated `self.video`, `self.layers`, and 48 kHz stereo PCM in `self.audio_out`.
+    pub fn step_display_tick(&mut self, joypad_bits: u16, speed: f32) {
+        self.audio_out.clear();
+        self.active_speed = speed.clamp(0.25, 4.0);
+        self.core.set_layers_enabled(self.config.display_mode.is_hd2d());
+
+        match self.mode {
+            PlayMode::Paused | PlayMode::RewindScrub => return,
+            PlayMode::Replay => {
+                self.step_replay_tick();
+                return;
+            }
+            PlayMode::Live => {}
+        }
+
+        // Accumulate fractional frames for Bullet Time (< 1.0×) or Fast Forward (> 1.0×).
+        self.speed_accum += self.active_speed;
+        let steps = self.speed_accum.floor() as u32;
+        self.speed_accum -= steps as f32;
+
+        for s in 0..steps {
+            let is_last = s + 1 == steps;
+            let suppress_av = !is_last && steps > 1;
+            self.step_live_frame(joypad_bits, suppress_av);
+        }
+
+        // Flush SRAM periodically (~every 5s) when changed.
+        self.sram_dirty_frames += 1;
+        if self.sram_dirty_frames >= 300 {
+            self.sram_dirty_frames = 0;
+            self.flush_sram_if_changed();
+        }
+    }
+
+    fn step_live_frame(&mut self, joypad_bits: u16, suppress_av: bool) {
+        // Record replay keyframe + input stream before running the frame.
+        if self.replay_rec.needs_keyframe() {
+            if let Some(state) = self.core.serialize() {
+                self.replay_rec.start_segment(self.frame_count, &state);
+            }
+        }
+        self.replay_rec.push_input(joypad_bits);
+
+        // 1-frame Run-Ahead (NES / GB / GBC when live at 1.0× speed and not skipping render).
+        let use_run_ahead = self.config.run_ahead
+            && !suppress_av
+            && (self.active_speed - 1.0).abs() < 0.05
+            && matches!(self.core_id, CoreId::Nestopia | CoreId::Gambatte);
+
+        if use_run_ahead {
+            // Frame N (canonical state)
+            self.core.run_frame(joypad_bits, true);
+            if let Some(canonical) = self.core.serialize() {
+                // Speculative Frame N+1 for display/audio (1 frame lower latency!)
+                self.core.run_frame(joypad_bits, false);
+                self.collect_av(self.active_speed);
+                // Restore canonical Frame N so next tick advances cleanly without drift.
+                let _ = self.core.unserialize(&canonical);
+            } else {
+                self.collect_av(self.active_speed);
+            }
+        } else {
+            self.core.run_frame(joypad_bits, suppress_av);
+            if !suppress_av {
+                self.collect_av(self.active_speed);
+            }
+        }
+
+        self.frame_count += 1;
+
+        // Capture visual rewind snapshot every 0.5s (30 frames).
+        if self.config.rewind_enabled && self.rewind.should_capture(self.frame_count) {
+            if let Some(raw_state) = self.core.serialize() {
+                self.rewind.push_snapshot(
+                    self.frame_count,
+                    &raw_state,
+                    &self.video.rgba,
+                    self.video.width,
+                    self.video.height,
+                );
+            }
+        }
+    }
+
+    fn step_replay_tick(&mut self) {
+        let Some(ref mut pb) = self.replay_play else {
+            self.mode = PlayMode::Live;
+            return;
+        };
+        let speed = pb.speed.clamp(0.25, 2.0);
+        self.speed_accum += speed;
+        let steps = self.speed_accum.floor() as u32;
+        self.speed_accum -= steps as f32;
+
+        let mut finished = false;
+        for _ in 0..steps {
+            let Some(inp) = self.replay_play.as_mut().and_then(|p| p.next_input()) else {
+                finished = true;
+                break;
+            };
+            self.core.run_frame(inp, false);
+            self.collect_av(speed);
+        }
+        if finished {
+            // End of highlight replay: seamlessly return to live play at the end frame.
+            self.replay_play = None;
+            self.mode = PlayMode::Live;
+            self.wsola.reset();
+        }
+    }
+
+    fn collect_av(&mut self, speed: f32) {
+        let in_rate = self.core.av_info.timing.sample_rate;
+        if in_rate >= 8000.0 {
+            self.resampler.set_in_rate(in_rate);
+        }
+        self.core.copy_video_frame(&mut self.video);
+        self.core.copy_layer_frame(&mut self.layers);
+
+        self.raw_audio_scratch.clear();
+        self.core.take_audio(&mut self.raw_audio_scratch);
+        if !self.raw_audio_scratch.is_empty() {
+            self.resampled_scratch.clear();
+            self.resampler
+                .process(&self.raw_audio_scratch, &mut self.resampled_scratch);
+            self.wsola
+                .process(&self.resampled_scratch, speed, &mut self.audio_out);
+        }
+    }
+
+    /// Enter visual Rewind Timeline scrubbing mode.
+    pub fn enter_rewind(&mut self) -> bool {
+        if self.rewind.is_empty() {
+            return false;
+        }
+        self.scrub_saved_state = self.core.serialize();
+        self.scrub_index = self.rewind.len() - 1;
+        self.mode = PlayMode::RewindScrub;
+        self.wsola.reset();
+        true
+    }
+
+    /// Confirm rewind to `self.scrub_index` (press A on timeline) and resume live play!
+    pub fn confirm_rewind(&mut self) -> bool {
+        let Some(state) = self.rewind.reconstruct(self.scrub_index) else {
+            return false;
+        };
+        if !self.core.unserialize(&state) {
+            return false;
+        }
+        self.rewind.truncate_after(self.scrub_index, &state);
+        self.replay_rec.clear();
+        self.scrub_saved_state = None;
+        self.mode = PlayMode::Live;
+        self.speed_accum = 0.0;
+        self.wsola.reset();
+        // Run one silent/visible frame with zero input so screen & layers immediately reflect restored state.
+        self.core.run_frame(0, false);
+        self.collect_av(1.0);
+        true
+    }
+
+    /// Cancel rewind (press B on timeline) and return to exact present state.
+    pub fn cancel_rewind(&mut self) {
+        if let Some(st) = self.scrub_saved_state.take() {
+            let _ = self.core.unserialize(&st);
+        }
+        self.mode = PlayMode::Live;
+        self.wsola.reset();
+    }
+
+    /// Start Instant Highlight Replay of the last `seconds` (e.g. 15 or 30s) at `speed` (0.5× or 1.0×).
+    pub fn start_highlight_replay(&mut self, seconds: usize, speed: f32) -> bool {
+        let window_frames = (seconds * 60).clamp(60, SEGMENT_FRAMES * 2);
+        let Some((mut pb, skip_inside)) = self.replay_rec.build_playback(window_frames, speed) else {
+            return false;
+        };
+        if !self.core.unserialize(&pb.keyframe_raw) {
+            return false;
+        }
+        // Silently advance to exact start of the highlight window.
+        for _ in 0..skip_inside {
+            if let Some(inp) = pb.next_input() {
+                self.core.run_frame(inp, true);
+            }
+        }
+        self.replay_play = Some(pb);
+        self.mode = PlayMode::Replay;
+        self.speed_accum = 0.0;
+        self.wsola.reset();
+        true
+    }
+
+    /// Take over live control mid-replay (press A during highlight replay)!
+    pub fn takeover_replay(&mut self) {
+        self.replay_play = None;
+        self.replay_rec.clear();
+        self.mode = PlayMode::Live;
+        self.speed_accum = 0.0;
+        self.wsola.reset();
+    }
+
+    pub fn save_slot(&mut self, slot: usize) -> Result<(), String> {
+        let state = self
+            .core
+            .serialize()
+            .ok_or_else(|| "core does not support save states".to_string())?;
+        self.store
+            .write_slot(slot, &state, &self.video.rgba, self.video.width, self.video.height)
+    }
+
+    pub fn load_slot(&mut self, slot: usize) -> Result<(), String> {
+        let state = self
+            .store
+            .read_slot(slot)
+            .ok_or_else(|| format!("slot {slot} is empty"))?;
+        if !self.core.unserialize(&state) {
+            return Err(format!("core rejected state from slot {slot}"));
+        }
+        self.replay_rec.clear();
+        self.wsola.reset();
+        self.core.run_frame(0, false);
+        self.collect_av(1.0);
+        Ok(())
+    }
+
+    pub fn export_screenshot(&self) -> Result<PathBuf, String> {
+        let path = self.store.next_screenshot_path();
+        write_png_rgba(&path, self.video.width, self.video.height, &self.video.rgba)?;
+        Ok(path)
+    }
+
+    pub fn export_replay(&self) -> Result<PathBuf, String> {
+        let path = self.store.next_replay_path();
+        self.replay_rec.export_rgr(self.core_id, &path)?;
+        Ok(path)
+    }
+
+    pub fn flush_sram_if_changed(&mut self) {
+        if let Some(sram) = self.core.read_sram() {
+            let h = fnv1a_64(&sram);
+            if h != self.last_sram_hash {
+                if self.store.save_sram(&sram).is_ok() {
+                    self.last_sram_hash = h;
+                }
+            }
+        }
+    }
+
+    /// Graceful shutdown hook (exit or SIGTERM): persists SRAM, `auto.state`, `rag.json`, and `meta.json`.
+    pub fn shutdown_save(&mut self) {
+        self.flush_sram_if_changed();
+        if self.config.auto_resume && self.frame_count > 0 {
+            let _ = self.save_slot(0);
+        }
+        let _ = self.store.save_config(&self.config);
+        let elapsed = now_unix().saturating_sub(self.session_start_unix);
+        self.meta.play_seconds = self.meta.play_seconds.saturating_add(elapsed);
+        self.meta.last_played_unix = now_unix();
+        let _ = self.store.save_meta(&self.meta);
+    }
+}
+
+impl SaveStore {
+    pub fn save_cheats_file(&self, cheats: &CheatSet) -> Result<(), String> {
+        cheats.save_file(&self.cheats_path())
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}

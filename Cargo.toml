@@ -1,0 +1,53 @@
+[workspace]
+members = [
+    "crates/rag-core",
+    "crates/rag-render",
+    "crates/rag-ui",
+]
+resolver = "2"
+
+[package]
+name = "rag"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "RAG · Retro Again — Cross-platform native retro game runtime (Gizlet OS, macOS, Windows, WASM)"
+publish = false
+
+[[bin]]
+name = "rag"
+path = "src/main.rs"
+
+[features]
+default = []
+# Gizlet OS: dynamically link Runtime 1's libraylib.so.600 and read evdev controls.
+gizlet-os = [
+    "raylib-sys/nobuild",
+    "rayui/gizlet-os",
+    "gizlet-device-input/evdev",
+    "rag-render/gizlet-os",
+    "rag-ui/gizlet-os",
+]
+# Single-core static linking features for WASM (wasm32-unknown-emscripten).
+static-core = ["rag-core/static-core"]
+core-nestopia = ["static-core"]
+core-gambatte = ["static-core"]
+core-mgba = ["static-core"]
+
+[dependencies]
+rag-core = { path = "crates/rag-core" }
+rag-render = { path = "crates/rag-render" }
+rag-ui = { path = "crates/rag-ui" }
+raylib-sys = "6.0"
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.6.0" }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0", features = ["raylib"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = 3

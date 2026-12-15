@@ -1,0 +1,81 @@
+import { chromium } from "playwright";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+
+const sdk = process.env.GIZLET_INPUT_SDK;
+if (!sdk) throw Error("Set GIZLET_INPUT_SDK to gizlet/device-input's web/src");
+
+const templateDir = process.env.RAG_WEB_DIR;
+if (!templateDir) throw Error("Set RAG_WEB_DIR to a built rag-*-web directory containing index.html + rag.js + rag.wasm + rom.bin");
+
+const types = {
+  ".html": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".wasm": "application/wasm",
+  ".bin": "application/octet-stream",
+};
+
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, "http://localhost").pathname;
+  const sdkFile = /^\/sdk\/input\/(?:\d+\.\d+\.\d+\/)?([\w.-]+\.js)$/.exec(path)?.[1];
+  if (sdkFile) {
+    try {
+      const body = await readFile(join(sdk, sdkFile === "1.js" ? "index.js" : sdkFile));
+      res.writeHead(200, { "Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*" });
+      return res.end(body);
+    } catch {
+      return res.writeHead(404).end();
+    }
+  }
+  const rel = path === "/" || path === "/rag/" ? "index.html" : path.replace(/^\/rag\//, "").replace(/^\//, "");
+  if (!rel || rel.includes("..") || !types[extname(rel)]) {
+    return res.writeHead(404).end();
+  }
+  try {
+    const bytes = await readFile(join(templateDir, rel));
+    res.writeHead(200, { "Content-Type": types[extname(rel)], "Access-Control-Allow-Origin": "*" });
+    res.end(bytes);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const browser = await chromium.launch({
+  args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+});
+
+try {
+  const page = await browser.newPage({ viewport: { width: 560, height: 700 }, deviceScaleFactor: 1 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}/rag/`);
+  await page.locator('canvas[data-rag-ready="true"]').waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+
+  const info = await page.evaluate(() => {
+    const c = document.querySelector("canvas");
+    return {
+      ready: c?.dataset.ragReady,
+      core: c?.dataset.core,
+      mode: c?.dataset.mode,
+      w: c?.width,
+      h: c?.height,
+    };
+  });
+  if (info.ready !== "true" || !info.core || info.w < 100 || info.h < 100) {
+    throw Error(`Unexpected RAG web canvas state: ${JSON.stringify(info)}`);
+  }
+  if (errors.length > 0) {
+    throw Error(`Browser console/page errors: ${errors.join("; ")}`);
+  }
+  console.log(`Playwright WebGL2 OK: core=${info.core} mode=${info.mode} canvas=${info.w}x${info.h}`);
+} finally {
+  await browser.close();
+  server.close();
+}

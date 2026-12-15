@@ -1,0 +1,94 @@
+:root {
+  color-scheme: dark;
+  --ink: #eaeef8;
+  font-family: system-ui, -apple-system, sans-serif;
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+html { background: #07090f; }
+body {
+  height: 100dvh; display: grid; place-items: center;
+  grid-template: minmax(0,1fr)/minmax(0,1fr);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: radial-gradient(ellipse at 50% 42%, #232839 0%, #131724 48%, #0a0c14 78%, #06070c 100%);
+}
+.handheld {
+  position: relative;
+  width: 560px; height: 700px;
+  transform: scale(var(--console-scale, 1)); transform-origin: center;
+  display: grid;
+  grid-template-areas: "screen screen" "left right" "mapping mapping";
+  grid-template-rows: auto minmax(0,1fr) auto;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 14px 22px;
+  padding: 20px 14px;
+  border-radius: 32px 32px 48px 48px;
+  background: linear-gradient(155deg,#2a3142 0%,#1c212f 55%,#141824 100%);
+  box-shadow: inset 0 2px #46506b, inset 0 -3px #0c0e17,
+    0 6px 10px #0009, 0 18px 38px #000c, 0 32px 72px #0009;
+}
+.grip { display: grid; grid-template-rows: 36px 1fr 36px; place-items: center; }
+.grip.left { grid-area: left; }
+.grip.right { grid-area: right; }
+.shoulders { display: flex; gap: 8px; }
+.bezel {
+  grid-area: screen; min-width: 0; padding: 8px;
+  border: 2px solid #0e1118; border-radius: 16px;
+  background: #10131c; box-shadow: inset 0 2px #343d54, 0 2px #3c465f;
+}
+.screen {
+  position: relative;
+  width: 100%; aspect-ratio: 4/3;
+  overflow: hidden; background: #0a0c12; border-radius: 6px;
+}
+canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: block; outline: 0; touch-action: none; }
+#status { position: absolute; inset: 0; margin: 0; display: grid; place-content: center; color: #ebb854; background: #0d1019; font-weight: 600; }
+#status[hidden] { display: none; }
+button {
+  appearance: none; border: 1px solid #0d1017; color: inherit; font: inherit;
+  cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none;
+}
+button:focus-visible, canvas:focus-visible { outline: 3px solid #ebb854; outline-offset: 2px; }
+.shoulder, .system, #key-labels { border-radius: 18px; background: #30394d; color: #eef2fc; box-shadow: inset 0 1px #ffffff28, 0 2px #0a0d14; }
+.shoulder { width: 72px; height: 34px; font-size: 13px; font-weight: 800; }
+.system { width: 82px; height: 34px; font-size: 11px; letter-spacing: .07em; font-weight: 800; }
+.left .system { justify-self: end; }
+.right .system { justify-self: start; }
+#key-labels {
+  grid-area: mapping; justify-self: center; padding: 6px 14px;
+  background: #141824df; color: #ebb854; border-color: #3a445d;
+  font-size: 13px; line-height: 20px;
+}
+#key-labels[aria-pressed="true"] { color: #12151f; background: #ebb854; }
+.pad, .face {
+  display: grid; width: 148px; aspect-ratio: 1;
+  grid-template: repeat(3,minmax(0,1fr))/repeat(3,minmax(0,1fr));
+}
+.pad { background: radial-gradient(circle,#262d3d 20%,transparent 21%); }
+.pad button, .face button {
+  display: grid; place-items: center; padding: 0; min-width: 0; min-height: 0;
+  box-shadow: inset 0 2px #ffffff24, 0 2px #0b0e16; font-weight: 800; line-height: 1;
+  font-size: 20px;
+}
+.pad button { border-radius: 6px; background: #353f55; color: #f2e4c2; }
+.face button { border-radius: 50%; color: #17121b; }
+[data-button="up"], [data-button="x"] { grid-area: 1/2; }
+[data-button="left"], [data-button="y"] { grid-area: 2/1; }
+[data-button="right"], [data-button="a"] { grid-area: 2/3; }
+[data-button="down"], [data-button="b"] { grid-area: 3/2; }
+[data-button="x"] { background: #ebb854; }
+[data-button="y"] { background: #56c9e8; }
+[data-button="a"] { background: #e86f68; }
+[data-button="b"] { background: #6ae28a; }
+button[data-button].pressed, button[data-button]:active { transform: translateY(2px); box-shadow: inset 0 2px 4px #070910aa; }
+[data-button] kbd { display: none; font: 750 11px/1 ui-monospace,monospace; letter-spacing: 0; }
+.show-keys [data-button] { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1px; }
+.show-keys [data-button] kbd { display: block; }
+
+/* Inside the gizlet.io player: only the screen fills the frame; the player provides the shell. */
+.hosted body { padding: 0; background: #000; }
+.hosted .handheld { width: 100vw; height: 100vh; transform: none; display: block; padding: 0; border-radius: 0; background: #000; box-shadow: none; }
+.hosted .bezel { height: 100%; padding: 0; border: 0; border-radius: 0; background: #000; box-shadow: none; }
+.hosted .screen { height: 100%; aspect-ratio: auto; border-radius: 0; }
+.hosted .grip, .hosted #key-labels { display: none; }
