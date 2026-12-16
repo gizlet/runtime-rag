@@ -16,11 +16,10 @@ use rag_core::{
     R2Action,
 };
 use rag_render::{mode_short_label, view_preset_label, RenderParams, StageRenderer};
-use rag_ui::{apply_overlay_msg, HudTimeline, OverlayView, PowerLease, RagControls, UiStrings};
+use rag_ui::{apply_overlay_msg, rag_theme, HudTimeline, OverlayView, PowerLease, RagControls, UiStrings};
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
 use rayui::platform::fonts::Fonts;
-use rayui::theme::Theme;
 #[cfg(target_os = "emscripten")]
 use std::collections::VecDeque;
 use std::ffi::{c_void, CString};
@@ -81,6 +80,7 @@ struct CliOpts {
     nes_palette: Option<NesPaletteId>,
     hd2d_tilt: Option<(f32, f32)>,
     open_overlay_at: Option<u64>,
+    overlay_tab: usize,
     open_rewind_at: Option<u64>,
     bullet_time: bool,
     no_auto_resume: bool,
@@ -97,6 +97,8 @@ fn parse_display_mode(s: &str) -> Option<DisplayModeId> {
         "crt" | "light-crt" => Some(DisplayModeId::LightCrt),
         "gb" | "gb-glass" | "gb-micro-relief" => Some(DisplayModeId::GbMicroRelief),
         "gba" | "gba-lcd" => Some(DisplayModeId::GbaLcd),
+        "green" | "retro-green" | "retro-green-lcd" | "gba-green" => Some(DisplayModeId::RetroGreenLcd),
+        "amber" | "pocket-amber" | "pocket-amber-lcd" => Some(DisplayModeId::PocketAmberLcd),
         "hd2d" | "hd2d-dynamic" => Some(DisplayModeId::Hd2dDynamic),
         "hd2d-static" => Some(DisplayModeId::Hd2dStatic),
         _ => None,
@@ -190,7 +192,7 @@ fn print_usage() {
            --core <nestopia|gambatte|mgba|nes|gb|gbc|gba>  Select core (default: auto-infer)\n\
            --cores-dir <dir>                               Directory containing *_libretro cores\n\
            --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
-           --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|hd2d-static|hd2d-dynamic>\n\
+           --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|retro-green-lcd|pocket-amber-lcd|hd2d-static|hd2d-dynamic>\n\
            --view <auto|top|left|right|wide>               HD-2D 3D camera angle preset\n\
            --gb-palette <dmg-green|pocket-olive|gb-light-cyan|classic-gray>\n\
            --nes-palette <canonical|consumer|pvm-rgb|sony-cxa>\n\
@@ -230,6 +232,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
                 nes_palette: None,
                 hd2d_tilt: None,
                 open_overlay_at: None,
+                overlay_tab: 0,
                 open_rewind_at: None,
                 bullet_time: false,
                 no_auto_resume: false,
@@ -275,6 +278,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         nes_palette: None,
         hd2d_tilt: None,
         open_overlay_at: None,
+        overlay_tab: 0,
         open_rewind_at: None,
         bullet_time: false,
         no_auto_resume: false,
@@ -371,6 +375,11 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         } else if a == "--open-overlay-at" {
             let val = next_val(&mut i, "--open-overlay-at")?;
             opts.open_overlay_at = Some(val.parse().map_err(|_| format!("invalid --open-overlay-at {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--overlay-tab=") {
+            opts.overlay_tab = val.parse().map_err(|_| format!("invalid --overlay-tab {val}"))?;
+        } else if a == "--overlay-tab" {
+            let val = next_val(&mut i, "--overlay-tab")?;
+            opts.overlay_tab = val.parse().map_err(|_| format!("invalid --overlay-tab {val}"))?;
         } else if let Some(val) = a.strip_prefix("--open-rewind-at=") {
             opts.open_rewind_at = Some(val.parse().map_err(|_| format!("invalid --open-rewind-at {val}"))?);
         } else if a == "--open-rewind-at" {
@@ -1110,7 +1119,7 @@ impl RagApp {
         let mut seed = strings.seed_text();
         seed.push(session.rom.stem.clone());
         let fonts = Fonts::new(seed.iter().map(String::as_str));
-        let painter = Painter::new(fonts, Theme::default());
+        let painter = Painter::new(fonts, rag_theme());
         let mut stage = StageRenderer::new();
         if let Some((tx, ty)) = opts.hd2d_tilt {
             stage.set_tilt_immediate(tx, ty);
@@ -1135,12 +1144,15 @@ impl RagApp {
         // Make sure layers flag matches active mode immediately.
         session.core.set_layers_enabled(session.config.display_mode.is_hd2d());
 
+        let mut overlay = OverlayView::new();
+        overlay.set_tab(opts.overlay_tab);
+
         Ok(Self {
             opts,
             session,
             stage,
             controls: RagControls::new(),
-            overlay: OverlayView::new(),
+            overlay,
             timeline: HudTimeline::new(),
             painter,
             strings,
@@ -1255,7 +1267,7 @@ impl RagApp {
         if hk.toggle_bullet {
             self.bullet_toggled = !self.bullet_toggled;
         }
-        if hk.cycle_display {
+        if hk.cycle_display && self.session.mode == PlayMode::Live {
             let next = self.session.config.display_mode.cycle_next(self.session.core_id);
             self.session.set_display_mode(next);
             self.timeline

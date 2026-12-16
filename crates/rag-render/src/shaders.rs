@@ -163,6 +163,16 @@ vec3 mapDmg(vec3 rgb) {
         return rgb;
     }
     float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+    if (uApplyDmgPal > 1.5) {
+        // Smooth 4-stop reflective handheld LCD ramp (Retro Green / Pocket Amber) for color cores:
+        // preserves rich sprite & tile shading while delivering authentic olive-green / amber glass.
+        float t = clamp((lum - 0.04) / 0.92, 0.0, 1.0);
+        t = mix(t, t * t * (3.0 - 2.0 * t), 0.35);
+        float s = t * 3.0;
+        if (s < 1.0) return mix(uPal0.rgb, uPal1.rgb, s);
+        if (s < 2.0) return mix(uPal1.rgb, uPal2.rgb, s - 1.0);
+        return mix(uPal2.rgb, uPal3.rgb, s - 2.0);
+    }
     if (lum < 0.22) return uPal0.rgb;
     if (lum < 0.52) return uPal1.rgb;
     if (lum < 0.80) return uPal2.rgb;
@@ -199,7 +209,8 @@ void main() {
     float sheenDist = length((uv - sheenPos) * vec2(1.0, 1.15));
     float sheen = clamp(1.0 - sheenDist / 0.78, 0.0, 1.0);
     sheen = sheen * sheen * (1.0 - selfInk * 0.72) * 0.14;
-    col = min(col + vec3(1.0, 0.98, 0.86) * sheen, vec3(1.0));
+    vec3 sheenTint = uApplyDmgPal > 0.5 ? mix(uPal3.rgb, vec3(1.0, 0.98, 0.88), 0.55) : vec3(1.0, 0.98, 0.86);
+    col = min(col + sheenTint * sheen, vec3(1.0));
 
     // Softly feathered 5-tap micro-relief shadow onto reflective glass substrate underneath
     vec2 shBase = uv - uLightDir * (px * 1.85) - uTilt * (px * 0.45);
@@ -210,7 +221,7 @@ void main() {
                   + sampleInk(shBase + vec2( fr.x, -fr.y))
                   + sampleInk(shBase + vec2(-fr.x, -fr.y))) * 0.16;
     float shadowAmt = max(0.0, caster - selfInk * 0.58) * 0.52;
-    vec3 shadowTint = uApplyDmgPal > 0.5 ? (uPal0.rgb * 0.58) : vec3(0.04, 0.05, 0.08);
+    vec3 shadowTint = uApplyDmgPal > 0.5 ? (uPal0.rgb * 0.55) : vec3(0.04, 0.05, 0.08);
     col = mix(col, shadowTint, shadowAmt);
 
     // Physical LCD dot-matrix cell gap

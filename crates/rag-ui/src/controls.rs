@@ -152,6 +152,13 @@ impl RagControls {
         } else {
             hk.toggle_overlay = self.pressed(GButton::L2);
         }
+        // Select+R2 triggers instant 15s Highlight Replay without opening the menu.
+        if self.down(GButton::Select) && self.pressed(GButton::R2) {
+            hk.start_replay = true;
+        } else if !self.down(GButton::Select) {
+            hk.r2_held = self.down(GButton::R2);
+            hk.r2_pressed = self.pressed(GButton::R2);
+        }
         // Select+R1 quick-switches display mode (like Pocket Museum's MODE hotkey) on all cores;
         // Select+L1 cycles HD-2D 3D camera view presets on all cores (including GBA).
         if self.down(GButton::Select) && self.pressed(GButton::R1) {
@@ -160,8 +167,6 @@ impl RagControls {
         if self.down(GButton::Select) && self.pressed(GButton::L1) {
             hk.cycle_view = 1;
         }
-        hk.r2_held = self.down(GButton::R2);
-        hk.r2_pressed = self.pressed(GButton::R2);
 
         // Select+Start 3-second hold-to-exit (prevents accidental quits on handhelds).
         if self.down(GButton::Select) && self.down(GButton::Start) {
