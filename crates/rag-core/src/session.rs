@@ -417,13 +417,14 @@ impl EmulatorSession {
             PlayMode::Live => {}
         }
 
-        let steps = if lock_one_step && (self.active_speed - 1.0).abs() < 0.02 {
-            self.pacer.reset();
-            1
-        } else {
-            self.pacer
-                .advance(dt_secs, f64::from(self.fps()), f64::from(self.active_speed))
-        };
+        let core_fps = f64::from(self.fps());
+        let steps = schedule_live_steps(
+            &mut self.pacer,
+            dt_secs,
+            core_fps,
+            f64::from(self.active_speed),
+            lock_one_step,
+        );
 
         if steps > 0 {
             self.core.clear_audio();
@@ -858,6 +859,27 @@ impl SaveStore {
     }
 }
 
+/// Schedule emulated frames for one host display tick.
+/// When `lock_one_step` is true at 1.0× speed on a matching ~60 Hz display, lock strictly to 1
+/// emulated step per on-time refresh (`dt_secs <= 1.5 / core_fps`) to eliminate 0/2-frame scroll
+/// judder, while automatically falling back to elapsed-time catch-up whenever a render tick misses
+/// its deadline so emulation time is never silently dropped.
+fn schedule_live_steps(
+    pacer: &mut FramePacer,
+    dt_secs: f64,
+    core_fps: f64,
+    speed: f64,
+    lock_one_step: bool,
+) -> u32 {
+    let frame_period = 1.0 / core_fps.max(1.0);
+    if lock_one_step && (speed - 1.0).abs() < 0.02 && dt_secs <= frame_period * 1.5 {
+        pacer.reset();
+        1
+    } else {
+        pacer.advance(dt_secs, core_fps, speed)
+    }
+}
+
 fn composite_layers_into_video(layers: &LayerFrame, video: &mut VideoFrame) -> bool {
     let Some(base) = layers.slices.first() else {
         return false;
@@ -945,6 +967,18 @@ mod tests {
         assert_eq!((video.width, video.height), (2, 1));
         assert_eq!(video.rgba, vec![10, 20, 30, 255, 200, 50, 0, 255]);
         assert_eq!(video.frame_seq, 1);
+    }
+
+    #[test]
+    fn vsync_lock_catches_up_when_render_tick_misses_deadline() {
+        let mut pacer = FramePacer::new();
+        // Normal on-time 60 Hz refreshes lock cleanly to 1 step with zero jitter.
+        for _ in 0..10 {
+            assert_eq!(schedule_live_steps(&mut pacer, 1.0 / 60.0, 60.1, 1.0, true), 1);
+        }
+        // A missed refresh (~34 ms = 2 frames) falls back to elapsed-time catch-up.
+        let catchup = schedule_live_steps(&mut pacer, 0.034, 60.1, 1.0, true);
+        assert_eq!(catchup, 2, "missed deadline should catch up 2 emulated frames");
     }
 
     #[test]
