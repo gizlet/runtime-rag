@@ -1,14 +1,17 @@
-//! Native `rayui` L2 pause & configuration overlay.
+//! Native `rayui` L2 translucent right-side museum drawer.
 //!
-//! Uses `rayui`'s declarative widget tree (`column`, `row`, `button`, `list_row`, `section`,
-//! `image`), focus navigation, and `Painter` over a dark translucent scrim so the paused game
-//! stays visible behind the menu with zero RGUI heritage.
+//! Leaves the left viewport gently veiled so the paused 3D HD-2D / Green LCD / Amber / CRT
+//! game stays clearly visible and updates **live in real time** as visual settings change.
+//! Organized into 4 clean tabs (`Quick`, `Visuals`, `Saves`, `System`) switchable anywhere
+//! with `L1`/`R1`, styled in RAG's cohesive warm museum-brass theme (`#EBB854`), with a
+//! native Gizlet bottom gamepad hint bar.
 
 use crate::i18n::UiStrings;
 use rag_core::{CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action, SlotInfo};
-use rag_render::{mode_short_label, view_preset_label};
-use rayui::element::{Align, ButtonStyle, Element, Size, Trailing};
+use rag_render::{mode_desc_label, mode_short_label, view_preset_label};
+use rayui::element::{Align, Element, Justify, Size, Trailing, Widget};
 use rayui::geom::{Insets, Rect};
+use rayui::icons::Icon;
 use rayui::images::ImageSource;
 use rayui::layout::{layout, LayoutCx};
 use rayui::paint::Painter;
@@ -16,11 +19,42 @@ use rayui::platform::input::Input as UiInput;
 use rayui::platform::status::Status;
 use rayui::runtime::Runtime;
 use rayui::shell::Strings as ShellStrings;
-use rayui::theme::{alpha, rgb, Role, Theme, Type};
-use rayui::widgets::{button, column, list_row, row, section, spacer, stack, surface, text, tile};
+use rayui::theme::{alpha, rgb, ColorScheme, Density, Role, Theme, Type};
+use rayui::widgets::{column, divider, icon, image, list_row, row, section, spacer, stack, surface, tabs, text};
+
+const TAB_COUNT: usize = 4;
+
+/// Cohesive warm museum-brass dark theme shared by `Painter` and `OverlayView`.
+pub fn rag_theme() -> Theme {
+    let mut colors = ColorScheme::dark().with_primary(rgb(0xEBB854));
+    colors.background_top = rgb(0x161922);
+    colors.background_bottom = rgb(0x0D1017);
+    colors.surface = rgb(0x181C28);
+    colors.surface_variant = rgb(0x252B3C);
+    colors.outline = rgb(0x363F54);
+    colors.on_surface = rgb(0xF5F6FA);
+    colors.on_surface_variant = rgb(0x9BA4B6);
+    colors.faint = rgb(0x697285);
+    colors.primary_bright = rgb(0xFFE19B);
+    colors.on_primary = rgb(0x181208);
+    colors.error = rgb(0xF2686F);
+    colors.success = rgb(0x4BD49A);
+
+    let mut theme = Theme::with_colors(colors);
+    theme.density = Density {
+        margin: 28.0,
+        gap: 12.0,
+        padding: 18.0,
+        row_height: 62.0,
+        control_height: 50.0,
+        ..Density::compact()
+    };
+    theme
+}
 
 #[derive(Clone, Debug)]
 pub enum OverlayMsg {
+    SelectTab(usize),
     Resume,
     OpenRewind,
     StartReplay,
@@ -30,6 +64,7 @@ pub enum OverlayMsg {
     LoadSlot(usize),
     CycleDisplayMode(i8),
     AdjustDepth(i8),
+    SetDepth(f32),
     CycleViewPreset(i8),
     CyclePalette(i8),
     ToggleGhosting,
@@ -47,8 +82,8 @@ pub enum OverlayMsg {
 pub struct OverlayView {
     pub rt: Runtime,
     pub theme: Theme,
-    pub shell_strings: ShellStrings,
     pub status: Status,
+    pub active_tab: usize,
 }
 
 impl Default for OverlayView {
@@ -61,221 +96,104 @@ impl OverlayView {
     pub fn new() -> Self {
         Self {
             rt: Runtime::new(),
-            theme: Theme::default(),
-            shell_strings: ShellStrings::current(),
+            theme: rag_theme(),
             status: Status::default(),
+            active_tab: 0,
         }
     }
 
-    /// Build the declarative `rayui` L2 overlay tree from live session state.
-    pub fn build_tree(&self, session: &EmulatorSession, s: &UiStrings) -> Element<OverlayMsg> {
-        let core = session.core_id;
-        let cfg = &session.config;
-        let slots = session.store.all_slots();
+    pub fn set_tab(&mut self, tab: usize) {
+        self.active_tab = tab % TAB_COUNT;
+    }
 
+    /// Build the declarative `rayui` L2 translucent right-side museum drawer.
+    pub fn build_tree(
+        &self,
+        session: &EmulatorSession,
+        s: &UiStrings,
+        screen_w: f32,
+    ) -> Element<OverlayMsg> {
+        let core = session.core_id;
+        let tab = self.active_tab % TAB_COUNT;
+
+        // Compact header: warm gold game title + subtle core/playtime tag.
         let header = row([
-            column([
-                text(format!("RAG · {}", session.rom.stem))
-                    .style(Type::Title)
-                    .color(rgb(0xEBB854)),
-                text(format!(
-                    "{} ({}) · {}",
-                    core.system_label(),
-                    core.canonical_name(),
-                    s.format_playtime(session.meta.play_seconds)
-                ))
-                .style(Type::Caption)
-                .role(Role::OnSurfaceVariant),
-            ])
-            .gap(2.0),
+            icon(Icon::Gamepad, 26.0).role(Role::Primary),
+            text(session.rom.stem.clone())
+                .style(Type::Title)
+                .color(rgb(0xEBB854)),
             spacer().fill_width(),
-            button(s.resume)
-                .key("rag-resume")
-                .autofocus()
-                .on_press(OverlayMsg::Resume),
+            text(format!(
+                "{} · {}",
+                core.system_label(),
+                s.format_playtime(session.meta.play_seconds)
+            ))
+            .style(Type::Caption)
+            .role(Role::OnSurfaceVariant),
         ])
+        .gap(10.0)
         .align(Align::Center)
         .fill_width();
 
-        // Quick Action Row
-        let quick_actions = row([
-            button(s.rewind)
-                .key("rag-rewind")
-                .button_style(ButtonStyle::Tonal)
-                .on_press(OverlayMsg::OpenRewind),
-            button(s.replay_15s)
-                .key("rag-replay")
-                .button_style(ButtonStyle::Tonal)
-                .on_press(OverlayMsg::StartReplay),
-            button(s.screenshot)
-                .key("rag-shot")
-                .button_style(ButtonStyle::Tonal)
-                .on_press(OverlayMsg::ExportScreenshot),
-            button(s.export_replay)
-                .key("rag-export-rgr")
-                .button_style(ButtonStyle::Tonal)
-                .on_press(OverlayMsg::ExportReplay),
-        ])
-        .gap(10.0)
-        .fill_width();
+        let tab_labels = vec![
+            s.tab_quick.to_string(),
+            s.tab_visuals.to_string(),
+            s.tab_saves.to_string(),
+            s.tab_system.to_string(),
+        ];
+        let tab_bar = tabs(tab_labels, tab, OverlayMsg::SelectTab);
 
-        // 4 Manual Screenshot Save Slots + Auto slot indicator
-        let slot_cards: Vec<Element<OverlayMsg>> = slots
-            .iter()
-            .take(5)
-            .map(|slot| build_slot_card(slot, s))
-            .collect();
-        let slots_row = row(slot_cards).gap(10.0).fill_width();
-
-        // Display & HD-2D section
-        let mode_label = mode_short_label(cfg.display_mode, s.zh);
-        let depth_label = format!("{:.1}×", cfg.hd2d_depth);
-        let view_label = view_preset_label(cfg.hd2d_view, s.zh);
-        let pal_label = match core {
-            CoreId::Nestopia => nes_pal_label(cfg.nes_palette, s.zh),
-            CoreId::Gambatte => gb_pal_label(cfg.gb_palette, s.zh),
-            CoreId::Mgba => if s.zh { "GBA 原机校色" } else { "GBA Color Matrix" },
+        let tab_rows = match tab {
+            0 => build_quick_tab(session, s),
+            1 => build_visuals_tab(session, s),
+            2 => build_saves_tab(session, s),
+            _ => build_system_tab(session, s),
         };
 
-        let mut rows: Vec<Element<OverlayMsg>> = vec![
-            section(s.save_slots),
-            slots_row,
-            section(s.display_section),
-            list_row(s.display_mode)
-                .key("rag-display-mode")
-                .trailing(Trailing::Choice(mode_label.to_string()))
-                .on_press(OverlayMsg::CycleDisplayMode(1))
-                .on_adjust(OverlayMsg::CycleDisplayMode),
-            list_row(s.hd2d_depth)
-                .key("rag-hd2d-depth")
-                .trailing(Trailing::Choice(depth_label))
-                .on_press(OverlayMsg::AdjustDepth(1))
-                .on_adjust(OverlayMsg::AdjustDepth),
-            list_row(s.hd2d_view)
-                .key("rag-hd2d-view")
-                .trailing(Trailing::Choice(view_label.to_string()))
-                .on_press(OverlayMsg::CycleViewPreset(1))
-                .on_adjust(OverlayMsg::CycleViewPreset),
-        ];
+        let body = column(tab_rows)
+            .gap(4.0)
+            .scroll()
+            .key(format!("rag-tab-body-{tab}"))
+            .fill();
 
-        if core != CoreId::Mgba {
-            rows.push(
-                list_row(s.palette)
-                    .key("rag-palette")
-                    .trailing(Trailing::Choice(pal_label.to_string()))
-                    .on_press(OverlayMsg::CyclePalette(1))
-                    .on_adjust(OverlayMsg::CyclePalette),
-            );
-        }
-
-        rows.push(
-            list_row(s.lcd_ghosting)
-                .key("rag-ghosting")
-                .trailing(Trailing::Switch(cfg.lcd_ghosting))
-                .on_press(OverlayMsg::ToggleGhosting),
-        );
-
-        // Gameplay & Time Control section
-        rows.push(section(s.gameplay_section));
-        rows.push(
-            list_row(s.bullet_speed)
-                .key("rag-bullet-speed")
-                .trailing(Trailing::Choice(format!("{:.2}×", cfg.bullet_speed)))
-                .on_press(OverlayMsg::CycleBulletSpeed(1))
-                .on_adjust(OverlayMsg::CycleBulletSpeed),
-        );
-        rows.push(
-            list_row(s.ff_speed)
-                .key("rag-ff-speed")
-                .trailing(Trailing::Choice(format!("{:.0}×", cfg.fast_forward_speed)))
-                .on_press(OverlayMsg::CycleFfSpeed(1))
-                .on_adjust(OverlayMsg::CycleFfSpeed),
-        );
-        rows.push(
-            list_row(s.r2_action)
-                .key("rag-r2-action")
-                .trailing(Trailing::Choice(r2_label(cfg.r2_action, s.zh).to_string()))
-                .on_press(OverlayMsg::CycleR2Action(1))
-                .on_adjust(OverlayMsg::CycleR2Action),
-        );
-        if matches!(core, CoreId::Nestopia | CoreId::Gambatte) {
-            rows.push(
-                list_row(s.run_ahead)
-                    .key("rag-run-ahead")
-                    .trailing(Trailing::Switch(cfg.run_ahead))
-                    .on_press(OverlayMsg::ToggleRunAhead),
-            );
-        }
-        rows.push(
-            list_row(s.rewind_ring)
-                .key("rag-rewind-ring")
-                .trailing(Trailing::Switch(cfg.rewind_enabled))
-                .on_press(OverlayMsg::ToggleRewindRing),
-        );
-        rows.push(
-            list_row(s.auto_resume)
-                .key("rag-auto-resume")
-                .trailing(Trailing::Switch(cfg.auto_resume))
-                .on_press(OverlayMsg::ToggleAutoResume),
-        );
-
-        // Cheats section
-        rows.push(section(s.cheats_section));
-        if session.cheats.entries.is_empty() {
-            rows.push(
-                text(s.no_cheats)
-                    .style(Type::Caption)
-                    .role(Role::OnSurfaceVariant),
-            );
-        } else {
-            for (idx, cheat) in session.cheats.entries.iter().enumerate() {
-                rows.push(
-                    list_row(cheat.desc.clone())
-                        .key(format!("rag-cheat-{idx}"))
-                        .detail(cheat.code.clone())
-                        .trailing(Trailing::Switch(cheat.enabled))
-                        .on_press(OverlayMsg::ToggleCheat(idx)),
-                );
-            }
-        }
-
-        let footer = row([
-            button(s.reset_game)
-                .key("rag-reset")
-                .button_style(ButtonStyle::Tonal)
-                .on_press(OverlayMsg::ResetGame),
-            spacer().fill_width(),
-            button(s.quit_game)
-                .key("rag-quit")
-                .button_style(ButtonStyle::Danger)
-                .on_press(OverlayMsg::QuitGame),
-        ])
-        .fill_width();
-
-        let body = column(rows).gap(8.0).scroll().key("rag-menu-scroll").fill();
-
-        let panel = surface([header, quick_actions, body, footer])
+        let drawer_w = (screen_w * 0.62).clamp(520.0, 620.0).min((screen_w - 28.0).max(280.0));
+        let drawer = surface([header, tab_bar, body])
             .gap(12.0)
-            .padding(Insets::all(18.0))
-            .color(alpha(rgb(0x131722), 0.94))
-            .radius(18.0)
-            .elevation(2)
+            .padding(Insets { top: 18.0, right: 18.0, bottom: 14.0, left: 18.0 })
+            .color(alpha(rgb(0x111520), 0.92))
+            .radius(22.0)
+            .elevation(3)
             .border()
-            .fill()
-            .max_width(880.0)
-            .max_height(672.0)
-            .focus_scope()
-            .on_back(OverlayMsg::Resume);
+            .width(Size::Fixed(drawer_w))
+            .fill_height();
 
+        let drawer_row = row([spacer().fill_width(), drawer])
+            .justify(Justify::End)
+            .padding(Insets { top: 16.0, right: 16.0, bottom: 12.0, left: 16.0 })
+            .fill();
+
+        let hint_strip = surface([Element::new(Widget::HintBar).fill()])
+            .color(alpha(rgb(0x0B0E16), 0.88))
+            .radius(0.0)
+            .fill_width()
+            .height(Size::Fixed(56.0));
+
+        let foreground = column([drawer_row, hint_strip])
+            .fill()
+            .focus_scope()
+            .on_page(move |delta| {
+                let next = (tab as i64 + delta as i64).rem_euclid(TAB_COUNT as i64) as usize;
+                OverlayMsg::SelectTab(next)
+            })
+            .on_back_hint(OverlayMsg::Resume, if s.zh { "继续" } else { "Resume" });
+
+        // Gentle veil over the left live game viewport so live shader/3D changes shine right through!
         stack([
             surface([])
-                .color(alpha(rgb(0x07090F), 0.68))
+                .color(alpha(rgb(0x06080E), 0.28))
                 .radius(0.0)
                 .fill(),
-            column([panel])
-                .padding(Insets::all(16.0))
-                .center()
-                .fill(),
+            foreground,
         ])
         .fill()
     }
@@ -292,9 +210,9 @@ impl OverlayView {
         dt: f32,
     ) -> Vec<OverlayMsg> {
         let screen = Rect::new(0.0, 0.0, painter.w, painter.h);
-        let el = self.build_tree(session, strings);
+        let el = self.build_tree(session, strings, painter.w);
 
-        let msgs = {
+        let raw_msgs = {
             let rt = &self.rt;
             let offset = |id| rt.offset(id);
             let mut lcx = LayoutCx { theme: &self.theme, measure: painter, offset: &offset };
@@ -302,16 +220,37 @@ impl OverlayView {
             self.rt.process(&l, input, &self.theme, now)
         };
 
+        let mut msgs = Vec::with_capacity(raw_msgs.len());
+        let mut tab_changed = false;
+        for m in raw_msgs {
+            if let OverlayMsg::SelectTab(idx) = m {
+                let next = idx % TAB_COUNT;
+                if next != self.active_tab {
+                    self.active_tab = next;
+                    tab_changed = true;
+                }
+            } else {
+                msgs.push(m);
+            }
+        }
+
         // Rebuild any newly encountered glyphs cleanly before drawing.
         let _ = painter.fonts.rebuild_if_needed();
+
+        let el_draw = if tab_changed {
+            self.build_tree(session, strings, painter.w)
+        } else {
+            el
+        };
 
         let rt = &self.rt;
         let offset = |id| rt.offset(id);
         let mut lcx = LayoutCx { theme: &self.theme, measure: painter, offset: &offset };
-        let l = layout(&el, screen, &mut lcx);
+        let l = layout(&el_draw, screen, &mut lcx);
         self.rt.validate_focus(&l, now);
         let _ = self.rt.step(&l, &self.theme, now, dt);
-        let hints = self.rt.hints(&l, &self.shell_strings);
+        let shell = if strings.zh { ShellStrings::ZH } else { ShellStrings::EN };
+        let hints = self.rt.hints(&l, &shell);
         painter.time = now;
         self.rt.draw(painter, &l, &self.status, &hints, swap_ab, now);
         painter.images.end_frame();
@@ -319,42 +258,286 @@ impl OverlayView {
     }
 }
 
-fn build_slot_card(slot: &SlotInfo, s: &UiStrings) -> Element<OverlayMsg> {
+fn build_quick_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<OverlayMsg>> {
+    let rw_secs = (session.rewind.len() as f32 * 0.5).round() as u32;
+    let rewind_detail = if rw_secs > 0 {
+        if s.zh {
+            format!("已缓冲约 {rw_secs} 秒 · 逐帧 / ±5 秒复活")
+        } else {
+            format!("~{rw_secs}s buffered · frame / ±5s scrub")
+        }
+    } else {
+        s.rewind_empty_detail.to_string()
+    };
+
+    vec![
+        list_row(s.resume)
+            .icon(Icon::Gamepad)
+            .role(Role::Primary)
+            .key("rag-resume")
+            .autofocus()
+            .on_press(OverlayMsg::Resume),
+        list_row(s.rewind)
+            .icon(Icon::Clock)
+            .detail(rewind_detail)
+            .trailing(Trailing::Chevron)
+            .key("rag-rewind")
+            .on_press(OverlayMsg::OpenRewind),
+        list_row(s.replay_15s)
+            .icon(Icon::Restart)
+            .detail(s.replay_detail)
+            .trailing(Trailing::Chevron)
+            .key("rag-replay")
+            .on_press(OverlayMsg::StartReplay),
+        list_row(s.screenshot)
+            .icon(Icon::Star)
+            .detail(s.screenshot_detail)
+            .trailing(Trailing::Chevron)
+            .key("rag-shot")
+            .on_press(OverlayMsg::ExportScreenshot),
+        divider(),
+        list_row(s.reset_game)
+            .icon(Icon::Restart)
+            .key("rag-reset")
+            .on_press(OverlayMsg::ResetGame),
+        list_row(s.quit_game)
+            .icon(Icon::Power)
+            .role(Role::Error)
+            .key("rag-quit")
+            .on_press(OverlayMsg::QuitGame),
+    ]
+}
+
+fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<OverlayMsg>> {
+    let core = session.core_id;
+    let cfg = &session.config;
+    let mode_label = mode_short_label(cfg.display_mode, s.zh);
+    let mode_desc = mode_desc_label(cfg.display_mode, s.zh);
+    let depth_norm = (cfg.hd2d_depth / 1.6).clamp(0.0, 1.0);
+    let depth_label = format!("{:.1}×", cfg.hd2d_depth);
+    let view_label = view_preset_label(cfg.hd2d_view, s.zh);
+    let pal_label = match core {
+        CoreId::Nestopia => nes_pal_label(cfg.nes_palette, s.zh),
+        CoreId::Gambatte => gb_pal_label(cfg.gb_palette, s.zh),
+        CoreId::Mgba => if s.zh { "GBA 原机校色" } else { "GBA Color Matrix" },
+    };
+
+    let mut rows = vec![
+        list_row(s.display_mode)
+            .icon(Icon::Star)
+            .detail(mode_desc)
+            .trailing(Trailing::Choice(mode_label.to_string()))
+            .key("rag-display-mode")
+            .autofocus()
+            .on_press(OverlayMsg::CycleDisplayMode(1))
+            .on_adjust(OverlayMsg::CycleDisplayMode),
+        list_row(s.hd2d_view)
+            .icon(Icon::Grid)
+            .detail(s.hd2d_view_detail)
+            .trailing(Trailing::Choice(view_label.to_string()))
+            .key("rag-hd2d-view")
+            .on_press(OverlayMsg::CycleViewPreset(1))
+            .on_adjust(OverlayMsg::CycleViewPreset),
+        list_row(s.hd2d_depth)
+            .icon(Icon::Sun)
+            .trailing(Trailing::Slider(depth_norm, Some(depth_label)))
+            .key("rag-hd2d-depth")
+            .on_change(OverlayMsg::SetDepth, 0.125),
+    ];
+
+    if core != CoreId::Mgba {
+        rows.push(
+            list_row(s.palette)
+                .icon(Icon::Chip)
+                .trailing(Trailing::Choice(pal_label.to_string()))
+                .key("rag-palette")
+                .on_press(OverlayMsg::CyclePalette(1))
+                .on_adjust(OverlayMsg::CyclePalette),
+        );
+    }
+
+    rows.push(
+        list_row(s.lcd_ghosting)
+            .icon(Icon::Clock)
+            .detail(s.ghosting_detail)
+            .trailing(Trailing::Switch(cfg.lcd_ghosting))
+            .key("rag-ghosting")
+            .on_press(OverlayMsg::ToggleGhosting),
+    );
+    rows
+}
+
+fn build_saves_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<OverlayMsg>> {
+    let slots = session.store.all_slots();
+    let mut rows: Vec<Element<OverlayMsg>> = Vec::new();
+
+    // Compact gallery of real saved slot thumbnails (only shown when PNG screenshots exist;
+    // avoids empty placeholder spotlight blobs!).
+    let thumbs: Vec<Element<OverlayMsg>> = slots
+        .iter()
+        .take(5)
+        .filter(|sl| sl.exists && sl.thumb_path.is_file())
+        .take(4)
+        .map(|sl| {
+            let tag = if sl.slot == 0 {
+                "AUTO".to_string()
+            } else {
+                format!("#{}", sl.slot)
+            };
+            column([
+                image(ImageSource::File(sl.thumb_path.clone()))
+                    .aspect(4.0 / 3.0)
+                    .radius(10.0),
+                text(tag)
+                    .style(Type::Caption)
+                    .role(Role::OnSurfaceVariant)
+                    .text_align(Align::Center),
+            ])
+            .gap(4.0)
+            .align(Align::Center)
+            .width(Size::Fixed(118.0))
+        })
+        .collect();
+    if !thumbs.is_empty() {
+        rows.push(
+            row(thumbs)
+                .gap(10.0)
+                .padding(Insets { top: 2.0, right: 4.0, bottom: 6.0, left: 4.0 })
+                .fill_width(),
+        );
+        rows.push(divider());
+    }
+
+    for (idx, slot) in slots.iter().take(5).enumerate() {
+        rows.push(build_slot_row(slot, s, idx == 0));
+    }
+    rows.push(divider());
+    rows.push(
+        list_row(s.export_replay)
+            .icon(Icon::Restart)
+            .detail(s.export_replay_detail)
+            .trailing(Trailing::Chevron)
+            .key("rag-export-rgr")
+            .on_press(OverlayMsg::ExportReplay),
+    );
+    rows
+}
+
+fn build_slot_row(slot: &SlotInfo, s: &UiStrings, first: bool) -> Element<OverlayMsg> {
     let title = if slot.slot == 0 {
         s.slot_auto.to_string()
+    } else if s.zh {
+        format!("即时存档槽 {}", slot.slot)
     } else {
-        format!("SLOT {}", slot.slot)
+        format!("Save Slot {}", slot.slot)
     };
-    let status = if slot.exists {
-        if s.zh { "已存" } else { "Saved" }
-    } else {
-        s.slot_empty
-    };
-    let accent = if slot.slot == 0 {
-        rgb(0x2F4C7A)
+    let detail = if slot.slot == 0 {
+        if slot.exists { s.slot_auto_ready } else { s.slot_auto_empty }
     } else if slot.exists {
-        rgb(0x264D3E)
+        s.slot_saved_detail
     } else {
-        rgb(0x232938)
+        s.slot_empty_detail
     };
+    let tag = if slot.exists { s.slot_saved_tag } else { s.slot_empty };
 
-    let mut card = tile(title, accent)
-        .detail(status)
-        .height(Size::Fixed(136.0))
+    let mut r = list_row(title)
+        .icon(if slot.slot == 0 { Icon::Clock } else { Icon::Storage })
+        .detail(detail)
+        .trailing(Trailing::Value(tag.to_string()))
         .key(format!("rag-slot-{}", slot.slot));
 
-    if slot.exists && slot.thumb_path.is_file() {
-        card = card.image(ImageSource::File(slot.thumb_path.clone()));
+    if slot.exists {
+        r = r.role(Role::Primary);
+    }
+    if first {
+        r = r.autofocus();
     }
 
     if slot.slot == 0 {
-        // AUTO slot: press A to load auto-resume state.
-        card.on_press_hint(OverlayMsg::LoadSlot(0), if s.zh { "读取" } else { "Load" })
+        r.on_press_hint(OverlayMsg::LoadSlot(0), s.load_btn)
     } else {
-        // Manual slots 1..4: press A to save, X (Secondary) to load!
-        card.on_press_hint(OverlayMsg::SaveSlot(slot.slot), if s.zh { "保存" } else { "Save" })
-            .on_secondary(OverlayMsg::LoadSlot(slot.slot), if s.zh { "读取" } else { "Load" })
+        r.on_press_hint(OverlayMsg::SaveSlot(slot.slot), s.save_btn)
+            .on_secondary(OverlayMsg::LoadSlot(slot.slot), s.load_btn)
     }
+}
+
+fn build_system_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<OverlayMsg>> {
+    let core = session.core_id;
+    let cfg = &session.config;
+    let mut rows = vec![
+        list_row(s.r2_action)
+            .icon(Icon::Bolt)
+            .detail(s.r2_detail)
+            .trailing(Trailing::Choice(r2_label(cfg.r2_action, s.zh).to_string()))
+            .key("rag-r2-action")
+            .autofocus()
+            .on_press(OverlayMsg::CycleR2Action(1))
+            .on_adjust(OverlayMsg::CycleR2Action),
+        list_row(s.bullet_speed)
+            .icon(Icon::Clock)
+            .detail(s.bullet_detail)
+            .trailing(Trailing::Choice(format!("{:.2}×", cfg.bullet_speed)))
+            .key("rag-bullet-speed")
+            .on_press(OverlayMsg::CycleBulletSpeed(1))
+            .on_adjust(OverlayMsg::CycleBulletSpeed),
+        list_row(s.ff_speed)
+            .icon(Icon::Bolt)
+            .trailing(Trailing::Choice(format!("{:.0}×", cfg.fast_forward_speed)))
+            .key("rag-ff-speed")
+            .on_press(OverlayMsg::CycleFfSpeed(1))
+            .on_adjust(OverlayMsg::CycleFfSpeed),
+    ];
+
+    if matches!(core, CoreId::Nestopia | CoreId::Gambatte) {
+        rows.push(
+            list_row(s.run_ahead)
+                .icon(Icon::Chip)
+                .detail(s.run_ahead_detail)
+                .trailing(Trailing::Switch(cfg.run_ahead))
+                .key("rag-run-ahead")
+                .on_press(OverlayMsg::ToggleRunAhead),
+        );
+    }
+
+    rows.push(
+        list_row(s.rewind_ring)
+            .icon(Icon::Storage)
+            .detail(s.rewind_ring_detail)
+            .trailing(Trailing::Switch(cfg.rewind_enabled))
+            .key("rag-rewind-ring")
+            .on_press(OverlayMsg::ToggleRewindRing),
+    );
+    rows.push(
+        list_row(s.auto_resume)
+            .icon(Icon::Check)
+            .detail(s.auto_resume_detail)
+            .trailing(Trailing::Switch(cfg.auto_resume))
+            .key("rag-auto-resume")
+            .on_press(OverlayMsg::ToggleAutoResume),
+    );
+
+    rows.push(divider());
+    rows.push(section(s.cheats_section));
+    if session.cheats.entries.is_empty() {
+        rows.push(
+            text(s.no_cheats)
+                .style(Type::Caption)
+                .role(Role::OnSurfaceVariant)
+                .padding(Insets { top: 2.0, right: 16.0, bottom: 8.0, left: 16.0 }),
+        );
+    } else {
+        for (idx, cheat) in session.cheats.entries.iter().enumerate() {
+            rows.push(
+                list_row(cheat.desc.clone())
+                    .icon(Icon::Star)
+                    .key(format!("rag-cheat-{idx}"))
+                    .detail(cheat.code.clone())
+                    .trailing(Trailing::Switch(cheat.enabled))
+                    .on_press(OverlayMsg::ToggleCheat(idx)),
+            );
+        }
+    }
+    rows
 }
 
 fn gb_pal_label(p: GbPaletteId, zh: bool) -> &'static str {
@@ -403,6 +586,7 @@ pub fn apply_overlay_msg(
     want_quit: &mut bool,
 ) -> Option<String> {
     match msg {
+        OverlayMsg::SelectTab(_) => None,
         OverlayMsg::Resume => {
             session.mode = rag_core::PlayMode::Live;
             None
@@ -465,20 +649,32 @@ pub fn apply_overlay_msg(
             let _ = session.store.save_config(&session.config);
             None
         }
+        OverlayMsg::SetDepth(norm) => {
+            let stepped = ((norm.clamp(0.0, 1.0) * 1.6) * 5.0).round() / 5.0;
+            session.config.hd2d_depth = stepped.clamp(0.0, 1.6);
+            let _ = session.store.save_config(&session.config);
+            None
+        }
         OverlayMsg::CycleViewPreset(dir) => {
             session.config.hd2d_view = session.config.hd2d_view.cycle(dir);
             let _ = session.store.save_config(&session.config);
             let label = view_preset_label(session.config.hd2d_view, s.zh);
             Some(if s.zh { format!("视角：{label}") } else { format!("View: {label}") })
         }
-        OverlayMsg::CyclePalette(_dir) => {
+        OverlayMsg::CyclePalette(dir) => {
             match session.core_id {
                 CoreId::Nestopia => {
-                    session.config.nes_palette = session.config.nes_palette.next();
+                    let all = NesPaletteId::ALL;
+                    let cur = all.iter().position(|&p| p == session.config.nes_palette).unwrap_or(0);
+                    let next = if dir < 0 { (cur + all.len() - 1) % all.len() } else { (cur + 1) % all.len() };
+                    session.config.nes_palette = all[next];
                     session.apply_palette_vars();
                 }
                 CoreId::Gambatte => {
-                    session.config.gb_palette = session.config.gb_palette.next();
+                    let all = GbPaletteId::ALL;
+                    let cur = all.iter().position(|&p| p == session.config.gb_palette).unwrap_or(0);
+                    let next = if dir < 0 { (cur + all.len() - 1) % all.len() } else { (cur + 1) % all.len() };
+                    session.config.gb_palette = all[next];
                 }
                 CoreId::Mgba => {}
             }
@@ -490,28 +686,33 @@ pub fn apply_overlay_msg(
             let _ = session.store.save_config(&session.config);
             None
         }
-        OverlayMsg::CycleBulletSpeed(_dir) => {
+        OverlayMsg::CycleBulletSpeed(dir) => {
             const SPEEDS: [f32; 3] = [0.50, 0.35, 0.25];
             let i = SPEEDS
                 .iter()
                 .position(|&x| (x - session.config.bullet_speed).abs() < 0.03)
                 .unwrap_or(1);
-            session.config.bullet_speed = SPEEDS[(i + 1) % SPEEDS.len()];
+            let next = if dir < 0 { (i + SPEEDS.len() - 1) % SPEEDS.len() } else { (i + 1) % SPEEDS.len() };
+            session.config.bullet_speed = SPEEDS[next];
             let _ = session.store.save_config(&session.config);
             None
         }
-        OverlayMsg::CycleFfSpeed(_dir) => {
+        OverlayMsg::CycleFfSpeed(dir) => {
             const SPEEDS: [f32; 3] = [2.0, 3.0, 4.0];
             let i = SPEEDS
                 .iter()
                 .position(|&x| (x - session.config.fast_forward_speed).abs() < 0.2)
                 .unwrap_or(1);
-            session.config.fast_forward_speed = SPEEDS[(i + 1) % SPEEDS.len()];
+            let next = if dir < 0 { (i + SPEEDS.len() - 1) % SPEEDS.len() } else { (i + 1) % SPEEDS.len() };
+            session.config.fast_forward_speed = SPEEDS[next];
             let _ = session.store.save_config(&session.config);
             None
         }
-        OverlayMsg::CycleR2Action(_dir) => {
-            session.config.r2_action = session.config.r2_action.next();
+        OverlayMsg::CycleR2Action(dir) => {
+            const ALL: [R2Action; 3] = [R2Action::FastForward, R2Action::BulletTime, R2Action::Rewind];
+            let i = ALL.iter().position(|&x| x == session.config.r2_action).unwrap_or(0);
+            let next = if dir < 0 { (i + ALL.len() - 1) % ALL.len() } else { (i + 1) % ALL.len() };
+            session.config.r2_action = ALL[next];
             let _ = session.store.save_config(&session.config);
             None
         }

@@ -23,6 +23,8 @@ pub enum DisplayModeId {
     LightCrt,
     GbMicroRelief,
     GbaLcd,
+    RetroGreenLcd,
+    PocketAmberLcd,
     Hd2dStatic,
     Hd2dDynamic,
 }
@@ -46,6 +48,8 @@ impl DisplayModeId {
             DisplayModeId::LightCrt => "light-crt",
             DisplayModeId::GbMicroRelief => "gb-micro-relief",
             DisplayModeId::GbaLcd => "gba-lcd",
+            DisplayModeId::RetroGreenLcd => "retro-green-lcd",
+            DisplayModeId::PocketAmberLcd => "pocket-amber-lcd",
             DisplayModeId::Hd2dStatic => "hd2d-static",
             DisplayModeId::Hd2dDynamic => "hd2d-dynamic",
         }
@@ -60,22 +64,29 @@ impl DisplayModeId {
     pub fn modes_for(core: CoreId) -> &'static [DisplayModeId] {
         match core {
             CoreId::Nestopia => &[
-                DisplayModeId::SharpPixel,
-                DisplayModeId::LightCrt,
-                DisplayModeId::Hd2dStatic,
                 DisplayModeId::Hd2dDynamic,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::LightCrt,
+                DisplayModeId::RetroGreenLcd,
+                DisplayModeId::PocketAmberLcd,
+                DisplayModeId::SharpPixel,
             ],
             CoreId::Gambatte => &[
-                DisplayModeId::SharpPixel,
                 DisplayModeId::GbMicroRelief,
-                DisplayModeId::Hd2dStatic,
+                DisplayModeId::RetroGreenLcd,
+                DisplayModeId::PocketAmberLcd,
                 DisplayModeId::Hd2dDynamic,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::SharpPixel,
             ],
             CoreId::Mgba => &[
-                DisplayModeId::SharpPixel,
-                DisplayModeId::GbaLcd,
-                DisplayModeId::Hd2dStatic,
                 DisplayModeId::Hd2dDynamic,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::GbaLcd,
+                DisplayModeId::RetroGreenLcd,
+                DisplayModeId::PocketAmberLcd,
+                DisplayModeId::LightCrt,
+                DisplayModeId::SharpPixel,
             ],
         }
     }

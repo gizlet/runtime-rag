@@ -8,7 +8,7 @@
 //!   Z planes, interactive Right-Stick 3D orbit + 360° shadow swing, 5 camera angle presets,
 //!   and flat-locked 2D HUD — staying within ≤ 8 game layer draw calls for RK3326 Mali-G31 60 FPS.
 
-use crate::presets::gb_palette_colors;
+use crate::presets::{amber_palette_colors, gb_palette_colors};
 use crate::shaders::ShaderBank;
 use rag_core::{
     CoreId, DisplayModeId, GbPaletteId, Hd2dViewPreset, LayerFrame, LayerKind, VideoFrame,
@@ -641,7 +641,12 @@ impl StageRenderer {
                 let l = lx.hypot(ly).max(1e-4);
                 target_light = (lx / l, ly / l);
             }
-        } else if params.mode == DisplayModeId::GbMicroRelief {
+        } else if matches!(
+            params.mode,
+            DisplayModeId::GbMicroRelief
+                | DisplayModeId::RetroGreenLcd
+                | DisplayModeId::PocketAmberLcd
+        ) {
             let move_mag = params.move_input.0.hypot(params.move_input.1);
             if move_mag > 0.08 {
                 target_gb_tilt = (params.move_input.0 * 0.5, params.move_input.1 * 0.5);
@@ -720,8 +725,21 @@ impl StageRenderer {
                 ffi::DrawTexturePro(cur_tex, src, dst, origin, 0.0, white);
                 ffi::EndShaderMode();
             },
-            DisplayModeId::GbMicroRelief if self.shaders.gb_glass.id != 0 => unsafe {
-                let pal = gb_palette_colors(params.gb_palette);
+            DisplayModeId::GbMicroRelief
+            | DisplayModeId::RetroGreenLcd
+            | DisplayModeId::PocketAmberLcd
+                if self.shaders.gb_glass.id != 0 =>
+            unsafe {
+                let (pal, apply_mode) = match params.mode {
+                    DisplayModeId::RetroGreenLcd => {
+                        (gb_palette_colors(GbPaletteId::DmgGreen), 2.0f32)
+                    }
+                    DisplayModeId::PocketAmberLcd => (amber_palette_colors(), 2.0f32),
+                    _ => (
+                        gb_palette_colors(params.gb_palette),
+                        if params.gb_is_dmg { 1.0 } else { 0.0 },
+                    ),
+                };
                 set_vec2(self.shaders.gb_glass, self.shaders.gb_src_size, src_sz);
                 for (i, shade) in pal.shades.iter().enumerate() {
                     set_vec4(
@@ -732,11 +750,7 @@ impl StageRenderer {
                 }
                 let ghost = if params.lcd_ghosting { 0.28f32 } else { 0.0f32 };
                 set_f32(self.shaders.gb_glass, self.shaders.gb_ghost_mix, ghost);
-                set_f32(
-                    self.shaders.gb_glass,
-                    self.shaders.gb_apply_dmg_pal,
-                    if params.gb_is_dmg { 1.0 } else { 0.0 },
-                );
+                set_f32(self.shaders.gb_glass, self.shaders.gb_apply_dmg_pal, apply_mode);
                 set_vec2(self.shaders.gb_glass, self.shaders.gb_tilt, [self.gb_tilt.0, self.gb_tilt.1]);
                 set_vec2(
                     self.shaders.gb_glass,

@@ -50,21 +50,60 @@ pub fn gb_palette_colors(id: GbPaletteId) -> GbPaletteColors {
     }
 }
 
+/// Vintage warm amber handheld monochrome palette (dark espresso -> glowing amber gold).
+pub fn amber_palette_colors() -> GbPaletteColors {
+    GbPaletteColors {
+        shades: [
+            [0.102, 0.051, 0.012], // #1a0d03
+            [0.388, 0.204, 0.047], // #63340c
+            [0.788, 0.494, 0.110], // #c97e1c
+            [0.969, 0.773, 0.353], // #f7c55a
+        ],
+        shadow_tint: [0.080, 0.036, 0.008],
+    }
+}
+
 /// Human-readable short display mode badge.
 pub fn mode_short_label(mode: DisplayModeId, zh: bool) -> &'static str {
     match (mode, zh) {
-        (DisplayModeId::SharpPixel, true) => "锐利像素",
+        (DisplayModeId::SharpPixel, true) => "原生锐利像素",
         (DisplayModeId::SharpPixel, false) => "Sharp Pixel",
-        (DisplayModeId::LightCrt, true) => "轻量 CRT",
-        (DisplayModeId::LightCrt, false) => "Light CRT",
+        (DisplayModeId::LightCrt, true) => "经典 CRT 电视",
+        (DisplayModeId::LightCrt, false) => "Classic CRT",
         (DisplayModeId::GbMicroRelief, true) => "GB 微浮雕玻璃",
         (DisplayModeId::GbMicroRelief, false) => "GB Micro-Relief",
         (DisplayModeId::GbaLcd, true) => "GBA 原机校色 LCD",
         (DisplayModeId::GbaLcd, false) => "GBA LCD",
+        (DisplayModeId::RetroGreenLcd, true) => "怀旧豆绿掌机屏",
+        (DisplayModeId::RetroGreenLcd, false) => "Retro Green LCD",
+        (DisplayModeId::PocketAmberLcd, true) => "复古琥珀单色屏",
+        (DisplayModeId::PocketAmberLcd, false) => "Pocket Amber LCD",
         (DisplayModeId::Hd2dStatic, true) => "HD-2D 静态剧场",
         (DisplayModeId::Hd2dStatic, false) => "HD-2D Static",
         (DisplayModeId::Hd2dDynamic, true) => "HD-2D 动态剧场",
         (DisplayModeId::Hd2dDynamic, false) => "HD-2D Dynamic",
+    }
+}
+
+/// One-line visual description shown under the display mode picker.
+pub fn mode_desc_label(mode: DisplayModeId, zh: bool) -> &'static str {
+    match (mode, zh) {
+        (DisplayModeId::SharpPixel, true) => "防抖锐利双线性 · 无滤镜原汁原味",
+        (DisplayModeId::SharpPixel, false) => "Anti-shimmer sharp bilinear · pure pixels",
+        (DisplayModeId::LightCrt, true) => "曲屏扫描线 · 荧光粉微光与暗角",
+        (DisplayModeId::LightCrt, false) => "Curved scanlines · soft phosphor bloom",
+        (DisplayModeId::GbMicroRelief, true) => "反光玻璃点阵 · 墨迹微浮雕动态投影",
+        (DisplayModeId::GbMicroRelief, false) => "Reflective glass · floating ink shadows",
+        (DisplayModeId::GbaLcd, true) => "AGB 实机色域校正 · 液晶格栅与残影",
+        (DisplayModeId::GbaLcd, false) => "Authentic AGB color matrix · LCD grid",
+        (DisplayModeId::RetroGreenLcd, true) => "经典豆绿反光液晶点阵 · 360° 微浮雕阴影",
+        (DisplayModeId::RetroGreenLcd, false) => "Classic olive-green dot-matrix · micro-relief",
+        (DisplayModeId::PocketAmberLcd, true) => "暖金琥珀单色液晶 · 复古掌机玻璃质感",
+        (DisplayModeId::PocketAmberLcd, false) => "Warm amber monochrome dot-matrix glass",
+        (DisplayModeId::Hd2dStatic, true) => "3D 透视分层 · 景深柔焦与固定画廊光影",
+        (DisplayModeId::Hd2dStatic, false) => "3D perspective layers · fixed studio light",
+        (DisplayModeId::Hd2dDynamic, true) => "3D 透视分层 · 呼吸视差与右摇杆 360° 观景",
+        (DisplayModeId::Hd2dDynamic, false) => "3D perspective layers · right-stick orbit & shadows",
     }
 }
 
