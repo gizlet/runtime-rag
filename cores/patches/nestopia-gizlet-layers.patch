@@ -1,13 +1,13 @@
 diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 --- a/libretro/libretro.cpp	2026-12-14 06:52:15
-+++ b/libretro/libretro.cpp	2026-12-16 11:48:57
++++ b/libretro/libretro.cpp	2026-12-16 14:28:16
 @@ -1,4 +1,5 @@
  #include "libretro.h"
 +#include "gizlet_layers.h"
  #include "libretro_core_options.h"
  #include <stdint.h>
  #include <string.h>
-@@ -52,6 +53,251 @@
+@@ -52,6 +53,333 @@
  static retro_input_poll_t input_poll_cb;
  static retro_input_state_t input_state_cb;
  
@@ -41,10 +41,26 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +   }
 +}
 +
++static int gizlet_nes_px_inited = 0;
++static int gizlet_prev_w = 0;
++static int gizlet_prev_h = 0;
++static int gizlet_prev_spr_back = 1;
++static int gizlet_prev_top_hud = 240;
++static int gizlet_prev_bot_hud = 0;
++
 +extern "C" void gizlet_nes_begin_frame(void)
 +{
-+   /* 0xFF sets bg_p=0x3FF and spr_p=0x3FF (transparent) across all unrendered border lines. */
-+   memset(gizlet_nes_px, 0xFF, sizeof(gizlet_nes_px));
++   if (!gizlet_nes_px_inited)
++   {
++      memset(gizlet_nes_px, 0xFF, sizeof(gizlet_nes_px));
++      gizlet_nes_px_inited = 1;
++   }
++   else
++   {
++      /* PPU writes all active lines; clear only 8-row overscan margins (16 KiB vs 245 KiB). */
++      memset(gizlet_nes_px, 0xFF, 8u * 256u * sizeof(uint32_t));
++      memset(gizlet_nes_px + 232u * 256u, 0xFF, 8u * 256u * sizeof(uint32_t));
++   }
 +   memset(gizlet_nes_line_scroll, 0, sizeof(gizlet_nes_line_scroll));
 +   gizlet_nes_sp0_line = -1;
 +}
@@ -118,14 +134,30 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +         bot_hud_start = y + 1;
 +   }
 +
-+   const size_t layer_bytes = (size_t)w * (size_t)h * sizeof(uint32_t);
-+   memset(gizlet_layer_spr_back, 0, layer_bytes);
-+   memset(gizlet_layer_bg_mid, 0, layer_bytes);
-+   memset(gizlet_layer_spr_front, 0, layer_bytes);
-+   memset(gizlet_layer_hud, 0, layer_bytes);
++   const size_t row_bytes = (size_t)w * sizeof(uint32_t);
++   const size_t layer_bytes = row_bytes * (size_t)h;
++   if (w != gizlet_prev_w || h != gizlet_prev_h)
++   {
++      memset(gizlet_layer_spr_back, 0, layer_bytes);
++      memset(gizlet_layer_bg_mid, 0, layer_bytes);
++      memset(gizlet_layer_spr_front, 0, layer_bytes);
++      memset(gizlet_layer_hud, 0, layer_bytes);
++      gizlet_prev_w = w;
++      gizlet_prev_h = h;
++      gizlet_prev_spr_back = 0;
++      gizlet_prev_top_hud = 0;
++      gizlet_prev_bot_hud = 240;
++   }
++   else if (gizlet_prev_spr_back)
++   {
++      memset(gizlet_layer_spr_back, 0, layer_bytes);
++   }
 +
 +   const uint32_t *lut = gizlet_nes_lut;
 +   const uint32_t playfield_bg0 = gizlet_nes_px[120 * 256 + 128] & 511u;
++   const uint32_t first_bg0 = gizlet_nes_px[(size_t)oy * 256u + (size_t)ox] & 511u;
++   const uint32_t first_bg0_rgba = lut[first_bg0];
++   int bg_far_uniform = 1;
 +   int has_spr_back = 0;
 +   int has_spr_front = 0;
 +   int has_hud = 0;
@@ -141,6 +173,8 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +      {
 +         const int in_bot_hud = (sy >= bot_hud_start);
 +         uint32_t *hud_row = gizlet_layer_hud + row_off;
++         memset(gizlet_layer_bg_mid + row_off, 0, row_bytes);
++         memset(gizlet_layer_spr_front + row_off, 0, row_bytes);
 +         for (int dx = 0; dx < w; ++dx)
 +         {
 +            const uint32_t px = src_row[dx];
@@ -149,7 +183,22 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +            const uint32_t spr_p = (px >> 19) & 0x3FFu;
 +            const uint32_t spr_b = (px >> 29) & 1u;
 +
-+            far_row[dx] = lut[bg0_p];
++            if (bg_far_uniform)
++            {
++               if (bg0_p != first_bg0)
++               {
++                  const size_t filled = row_off + (size_t)dx;
++                  for (size_t k = 0; k < filled; ++k)
++                     gizlet_layer_bg_far[k] = first_bg0_rgba;
++                  far_row[dx] = lut[bg0_p];
++                  bg_far_uniform = 0;
++               }
++            }
++            else
++            {
++               far_row[dx] = lut[bg0_p];
++            }
++
 +            uint32_t hud_px = 0u;
 +            if (spr_p != 0x3FFu && (!spr_b || bg_p == 0x3FFu))
 +               hud_px = lut[spr_p];
@@ -157,11 +206,9 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +               hud_px = lut[bg_p];
 +            else if (in_bot_hud || bg0_p != playfield_bg0)
 +               hud_px = lut[bg0_p];
++            hud_row[dx] = hud_px;
 +            if (hud_px)
-+            {
-+               hud_row[dx] = hud_px;
 +               has_hud = 1;
-+            }
 +         }
 +      }
 +      else
@@ -169,6 +216,8 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +         uint32_t *mid_row = gizlet_layer_bg_mid + row_off;
 +         uint32_t *sbf_row = gizlet_layer_spr_front + row_off;
 +         uint32_t *sbb_row = gizlet_layer_spr_back + row_off;
++         if (sy < gizlet_prev_top_hud || sy >= gizlet_prev_bot_hud)
++            memset(gizlet_layer_hud + row_off, 0, row_bytes);
 +         for (int dx = 0; dx < w; ++dx)
 +         {
 +            const uint32_t px = src_row[dx];
@@ -176,14 +225,29 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +            const uint32_t bg_p = (px >> 9) & 0x3FFu;
 +            const uint32_t spr_p = (px >> 19) & 0x3FFu;
 +
-+            far_row[dx] = lut[bg0_p];
-+            if (bg_p != 0x3FFu)
-+               mid_row[dx] = lut[bg_p];
++            if (bg_far_uniform)
++            {
++               if (bg0_p != first_bg0)
++               {
++                  const size_t filled = row_off + (size_t)dx;
++                  for (size_t k = 0; k < filled; ++k)
++                     gizlet_layer_bg_far[k] = first_bg0_rgba;
++                  far_row[dx] = lut[bg0_p];
++                  bg_far_uniform = 0;
++               }
++            }
++            else
++            {
++               far_row[dx] = lut[bg0_p];
++            }
++
++            mid_row[dx] = (bg_p != 0x3FFu) ? lut[bg_p] : 0u;
 +            if (spr_p != 0x3FFu)
 +            {
 +               if ((px >> 29) & 1u)
 +               {
 +                  sbb_row[dx] = lut[spr_p];
++                  sbf_row[dx] = 0u;
 +                  has_spr_back = 1;
 +               }
 +               else
@@ -192,18 +256,36 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 +                  has_spr_front = 1;
 +               }
 +            }
++            else
++            {
++               sbf_row[dx] = 0u;
++            }
 +         }
 +      }
 +   }
++   gizlet_prev_spr_back = has_spr_back;
++   gizlet_prev_top_hud = top_hud_end;
++   gizlet_prev_bot_hud = bot_hud_start;
 +
 +   gizlet_layer_slice_t slices[5];
 +   size_t count = 0;
 +
 +   slices[count].kind = GIZLET_LAYER_BG_FAR;
-+   slices[count].rgba = gizlet_layer_bg_far;
-+   slices[count].width = (uint16_t)w;
-+   slices[count].height = (uint16_t)h;
-+   slices[count].stride_px = (uint16_t)w;
++   if (bg_far_uniform)
++   {
++      gizlet_layer_bg_far[0] = first_bg0_rgba;
++      slices[count].rgba = gizlet_layer_bg_far;
++      slices[count].width = 1;
++      slices[count].height = 1;
++      slices[count].stride_px = 1;
++   }
++   else
++   {
++      slices[count].rgba = gizlet_layer_bg_far;
++      slices[count].width = (uint16_t)w;
++      slices[count].height = (uint16_t)h;
++      slices[count].stride_px = (uint16_t)w;
++   }
 +   slices[count].depth_hint = -0.60f;
 +   slices[count].cast_shadow = 0;
 +   count++;
@@ -259,7 +341,7 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
  #ifdef _3DS
  extern "C" void* linearMemAlign(size_t size, size_t alignment);
  extern "C" void linearFree(void* mem);
-@@ -704,6 +950,7 @@
+@@ -704,6 +1032,7 @@
     struct retro_vfs_interface_info vfs_iface_info;
  
     environ_cb = cb;
@@ -267,7 +349,7 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
     libretro_set_core_options(environ_cb,
           &libretro_supports_option_categories);
  
-@@ -1729,6 +1976,7 @@
+@@ -1729,6 +2058,7 @@
  
  void retro_run(void)
  {
@@ -275,7 +357,7 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
     /* Reassign the request every frame: length[0] comes back holding
      * what was written, and the core clamps to what it has, so leaving
      * the returned value in place would ratchet the request down and
-@@ -1778,6 +2026,9 @@
+@@ -1778,6 +2108,9 @@
  
     size_t vboffset = (video_width * overscan_v_top) +
        mask_to_frame(overscan_h_left);
@@ -287,7 +369,7 @@ diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
        get_frame_width(),
 diff -ruN orig/source/core/NstPpu.cpp patched/source/core/NstPpu.cpp
 --- a/source/core/NstPpu.cpp	2026-12-14 06:52:15
-+++ b/source/core/NstPpu.cpp	2026-12-16 11:48:32
++++ b/source/core/NstPpu.cpp	2026-12-16 14:23:05
 @@ -25,6 +25,16 @@
  #include <cstring>
  #include "NstCpu.hpp"
@@ -428,7 +510,7 @@ diff -ruN orig/source/core/NstPpu.cpp patched/source/core/NstPpu.cpp
  
 diff -ruN orig/source/core/NstVideoRenderer.cpp patched/source/core/NstVideoRenderer.cpp
 --- a/source/core/NstVideoRenderer.cpp	2026-12-14 06:52:15
-+++ b/source/core/NstVideoRenderer.cpp	2026-12-16 11:47:28
++++ b/source/core/NstVideoRenderer.cpp	2026-12-16 14:23:05
 @@ -29,6 +29,8 @@
  #include "NstAssert.hpp"
  #include "NstFpuPrecision.hpp"

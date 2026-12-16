@@ -12,9 +12,10 @@ use rag_core::libretro::{
 use rag_core::rom::load_rom_file;
 use rag_core::wsola::OUTPUT_SAMPLE_RATE;
 use rag_core::{
-    CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, PlayMode, R2Action,
+    CoreId, DisplayModeId, EmulatorSession, GbPaletteId, Hd2dViewPreset, NesPaletteId, PlayMode,
+    R2Action,
 };
-use rag_render::{mode_short_label, RenderParams, StageRenderer};
+use rag_render::{mode_short_label, view_preset_label, RenderParams, StageRenderer};
 use rag_ui::{apply_overlay_msg, HudTimeline, OverlayView, PowerLease, RagControls, UiStrings};
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
@@ -75,6 +76,7 @@ struct CliOpts {
     max_frames: Option<u64>,
     capture_path: Option<PathBuf>,
     mode_override: Option<DisplayModeId>,
+    view_override: Option<Hd2dViewPreset>,
     gb_palette: Option<GbPaletteId>,
     nes_palette: Option<NesPaletteId>,
     hd2d_tilt: Option<(f32, f32)>,
@@ -97,6 +99,17 @@ fn parse_display_mode(s: &str) -> Option<DisplayModeId> {
         "gba" | "gba-lcd" => Some(DisplayModeId::GbaLcd),
         "hd2d" | "hd2d-dynamic" => Some(DisplayModeId::Hd2dDynamic),
         "hd2d-static" => Some(DisplayModeId::Hd2dStatic),
+        _ => None,
+    }
+}
+
+fn parse_hd2d_view(s: &str) -> Option<Hd2dViewPreset> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" | "front" | "theater" => Some(Hd2dViewPreset::Auto),
+        "top" | "diorama" | "diorama-top" => Some(Hd2dViewPreset::DioramaTop),
+        "left" | "left-3d" | "left3d" => Some(Hd2dViewPreset::Left3d),
+        "right" | "right-3d" | "right3d" => Some(Hd2dViewPreset::Right3d),
+        "wide" | "stage" | "wide-stage" => Some(Hd2dViewPreset::WideStage),
         _ => None,
     }
 }
@@ -178,6 +191,7 @@ fn print_usage() {
            --cores-dir <dir>                               Directory containing *_libretro cores\n\
            --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
            --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|hd2d-static|hd2d-dynamic>\n\
+           --view <auto|top|left|right|wide>               HD-2D 3D camera angle preset\n\
            --gb-palette <dmg-green|pocket-olive|gb-light-cyan|classic-gray>\n\
            --nes-palette <canonical|consumer|pvm-rgb|sony-cxa>\n\
            --headless                                      Run without GPU/window/audio (CI smoke)\n\
@@ -211,6 +225,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
                 max_frames: None,
                 capture_path: None,
                 mode_override: None,
+                view_override: None,
                 gb_palette: None,
                 nes_palette: None,
                 hd2d_tilt: None,
@@ -255,6 +270,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         max_frames: None,
         capture_path: None,
         mode_override: None,
+        view_override: None,
         gb_palette: None,
         nes_palette: None,
         hd2d_tilt: None,
@@ -324,6 +340,11 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         } else if a == "--mode" {
             let val = next_val(&mut i, "--mode")?;
             opts.mode_override = Some(parse_display_mode(&val).ok_or_else(|| format!("unknown --mode {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--view=") {
+            opts.view_override = Some(parse_hd2d_view(val).ok_or_else(|| format!("unknown --view {val}"))?);
+        } else if a == "--view" {
+            let val = next_val(&mut i, "--view")?;
+            opts.view_override = Some(parse_hd2d_view(&val).ok_or_else(|| format!("unknown --view {val}"))?);
         } else if let Some(val) = a.strip_prefix("--gb-palette=") {
             opts.gb_palette = Some(parse_gb_palette(val).ok_or_else(|| format!("unknown --gb-palette {val}"))?);
         } else if a == "--gb-palette" {
@@ -478,6 +499,9 @@ fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
 
     if let Some(m) = opts.mode_override {
         session.set_display_mode(m);
+    }
+    if let Some(v) = opts.view_override {
+        session.config.hd2d_view = v;
     }
     if let Some(p) = opts.gb_palette {
         session.config.gb_palette = p;
@@ -1235,6 +1259,35 @@ impl RagApp {
             self.timeline
                 .show_toast(mode_short_label(next, self.strings.zh), now);
         }
+        // Switch 3D camera angle presets:
+        // - NES / GB / GBC have no hardware L/R game buttons, so plain L1/R1 switches views in HD-2D
+        // - On all cores (including GBA), Select+L1 (and desktop F9) cycles views too!
+        let mut view_dir = hk.cycle_view;
+        if view_dir == 0
+            && self.session.mode == PlayMode::Live
+            && self.session.core_id != CoreId::Mgba
+            && self.session.config.display_mode.is_hd2d()
+            && !self.controls.down(GButton::Select)
+        {
+            if self.controls.pressed(GButton::L1) {
+                view_dir = -1;
+            } else if self.controls.pressed(GButton::R1) {
+                view_dir = 1;
+            }
+        }
+        if view_dir != 0 && self.session.mode == PlayMode::Live {
+            if !self.session.config.display_mode.is_hd2d() {
+                self.session.set_display_mode(DisplayModeId::Hd2dDynamic);
+            }
+            let next_v = self.session.config.hd2d_view.cycle(view_dir);
+            self.session.config.hd2d_view = next_v;
+            let _ = self.session.store.save_config(&self.session.config);
+            let label = view_preset_label(next_v, self.strings.zh);
+            self.timeline.show_toast(
+                if self.strings.zh { format!("视角：{label}") } else { format!("View: {label}") },
+                now,
+            );
+        }
         if hk.quick_save {
             if self.session.save_slot(1).is_ok() {
                 self.timeline.show_toast(
@@ -1281,20 +1334,12 @@ impl RagApp {
                     }
                     let bits = self.controls.to_libretro_bits()
                         | scripted_bits_at(&self.opts.script, self.tick_index);
-                    #[cfg(target_os = "emscripten")]
-                    if self.tick_index == 0 {
-                        println!("[rag-web] frame0:step");
-                    }
                     self.session.step_display_tick_ex(
                         step_dt,
                         bits,
                         active_speed,
                         lock_vsync_1to1,
                     );
-                    #[cfg(target_os = "emscripten")]
-                    if self.tick_index == 0 {
-                        println!("[rag-web] frame0:step-done");
-                    }
                     if let Some((strong, weak)) = self.session.core.take_rumble() {
                         self.controls.rumble(strong, weak, 120);
                     }
@@ -1308,6 +1353,13 @@ impl RagApp {
                     }
                     if self.controls.nav(GButton::Right) {
                         self.session.scrub_index = (self.session.scrub_index + 1).min(n - 1);
+                    }
+                    // L1 / R1 jump ±5 seconds (~10 snapshots) just like Pocket Museum's Jump 5s.
+                    if self.controls.pressed(GButton::L1) {
+                        self.session.scrub_index = self.session.scrub_index.saturating_sub(10);
+                    }
+                    if self.controls.pressed(GButton::R1) {
+                        self.session.scrub_index = (self.session.scrub_index + 10).min(n - 1);
                     }
                     if self.controls.pressed(GButton::A) {
                         let _ = self.session.confirm_rewind();
@@ -1359,10 +1411,6 @@ impl RagApp {
 
         // Pre-pass GPU texture uploads BEFORE BeginDrawing() (keeps Mali-G31 single render pass).
         let t_up_start = Instant::now();
-        #[cfg(target_os = "emscripten")]
-        if self.tick_index == 0 {
-            println!("[rag-web] frame0:upload");
-        }
         self.stage.upload(
             &self.session.video,
             &self.session.layers,
@@ -1390,6 +1438,7 @@ impl RagApp {
             gb_palette: self.session.config.gb_palette,
             gb_is_dmg: self.session.is_dmg_gb(),
             hd2d_depth: self.session.config.hd2d_depth,
+            hd2d_view: self.session.config.hd2d_view,
             lcd_ghosting: self.session.config.lcd_ghosting,
             aspect_ratio: self.session.aspect_ratio(),
             move_input: move_in,
@@ -1475,10 +1524,6 @@ impl RagApp {
             audio_ur,
             self.stage.last_draw_calls,
         );
-        #[cfg(target_os = "emscripten")]
-        if self.tick_index == 0 {
-            println!("[rag-web] frame0:draw-done");
-        }
 
         for msg in overlay_msgs {
             if let Some(toast) =

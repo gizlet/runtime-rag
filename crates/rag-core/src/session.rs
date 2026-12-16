@@ -460,10 +460,6 @@ impl EmulatorSession {
     fn step_live_frame(&mut self, joypad_bits: u16, suppress_video: bool, allow_run_ahead: bool) {
         // Record replay keyframe + input stream before running the frame.
         if self.replay_rec.needs_keyframe() {
-            #[cfg(target_os = "emscripten")]
-            if self.frame_count == 0 {
-                println!("[rag-web] f0:key");
-            }
             if let Some(state) = self.core.serialize() {
                 self.replay_rec.start_segment(self.frame_count, &state);
             }
@@ -477,10 +473,6 @@ impl EmulatorSession {
             && (self.active_speed - 1.0).abs() < 0.05
             && matches!(self.core_id, CoreId::Nestopia | CoreId::Gambatte);
 
-        #[cfg(target_os = "emscripten")]
-        if self.frame_count == 0 {
-            println!("[rag-web] f0:run");
-        }
         if use_run_ahead {
             // Frame N (canonical state — suppress both video & audio so N+1 supplies A/V)
             self.core.run_frame(joypad_bits, true, true);
@@ -500,10 +492,6 @@ impl EmulatorSession {
 
         // Capture visual rewind snapshot every 0.5s (30 frames).
         if self.config.rewind_enabled && self.rewind.should_capture(self.frame_count) {
-            #[cfg(target_os = "emscripten")]
-            if self.frame_count == 1 {
-                println!("[rag-web] f0:rw");
-            }
             if !suppress_video && self.core.copy_video_frame(&mut self.video) {
                 self.video_skipped_in_hd2d = false;
             }
@@ -516,10 +504,6 @@ impl EmulatorSession {
                     self.video.height,
                 );
             }
-        }
-        #[cfg(target_os = "emscripten")]
-        if self.frame_count == 1 {
-            println!("[rag-web] f0:live-done");
         }
     }
 
@@ -921,18 +905,28 @@ fn composite_layers_into_video(layers: &LayerFrame, video: &mut VideoFrame) -> b
     let Some(base) = layers.slices.first() else {
         return false;
     };
-    let w = base.width as usize;
-    let h = base.height as usize;
+    let w = layers.slices.iter().map(|s| s.width as usize).max().unwrap_or(0);
+    let h = layers.slices.iter().map(|s| s.height as usize).max().unwrap_or(0);
     let byte_len = w.saturating_mul(h).saturating_mul(4);
-    if byte_len == 0 || base.rgba.len() < byte_len {
+    if byte_len == 0 {
         return false;
     }
-    video.width = base.width as u32;
-    video.height = base.height as u32;
+    video.width = w as u32;
+    video.height = h as u32;
     video.rgba.clear();
-    video.rgba.extend_from_slice(&base.rgba[..byte_len]);
-    for px in video.rgba.chunks_exact_mut(4) {
-        px[3] = 255;
+    if base.width == 1 && base.height == 1 && base.rgba.len() >= 4 {
+        let px = [base.rgba[0], base.rgba[1], base.rgba[2], 255];
+        video.rgba.reserve(byte_len);
+        for _ in 0..(w * h) {
+            video.rgba.extend_from_slice(&px);
+        }
+    } else if base.width as usize == w && base.height as usize == h && base.rgba.len() >= byte_len {
+        video.rgba.extend_from_slice(&base.rgba[..byte_len]);
+        for px in video.rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else {
+        return false;
     }
     for slice in layers.slices.iter().skip(1) {
         if slice.width as usize != w || slice.height as usize != h || slice.rgba.len() < byte_len {
@@ -1004,6 +998,33 @@ mod tests {
         assert_eq!((video.width, video.height), (2, 1));
         assert_eq!(video.rgba, vec![10, 20, 30, 255, 200, 50, 0, 255]);
         assert_eq!(video.frame_seq, 1);
+
+        // Also verify 1x1 uniform BgFar fast-path expands cleanly onto full playfield resolution.
+        let uniform_layers = LayerFrame {
+            slices: vec![
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::BgFar,
+                    width: 1,
+                    height: 1,
+                    depth_hint: -0.6,
+                    cast_shadow: false,
+                    rgba: vec![92, 148, 252, 255],
+                },
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::SprFront,
+                    width: 2,
+                    height: 1,
+                    depth_hint: 0.5,
+                    cast_shadow: true,
+                    rgba: vec![0, 0, 0, 0, 200, 50, 0, 255],
+                },
+            ],
+            fallback_2d: false,
+            frame_seq: 43,
+        };
+        assert!(composite_layers_into_video(&uniform_layers, &mut video));
+        assert_eq!((video.width, video.height), (2, 1));
+        assert_eq!(video.rgba, vec![92, 148, 252, 255, 200, 50, 0, 255]);
     }
 
     #[test]

@@ -51,7 +51,7 @@ EOF
         -C linker=em++ \
         -C link-arg=--js-library -C "link-arg=$project/web/rag_web.js" \
         -C link-arg=--js-library -C "link-arg=$device_input/web/src/emscripten.js" \
-        -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sINITIAL_MEMORY=67108864 -C link-arg=-sSTACK_SIZE=4194304 \
+        -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sINITIAL_MEMORY=134217728 -C link-arg=-sSTACK_SIZE=4194304 \
         -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
         -C "link-arg=-sEXPORTED_FUNCTIONS=_main,_rag_web_checkpoint" \
         -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,addRunDependency,removeRunDependency"

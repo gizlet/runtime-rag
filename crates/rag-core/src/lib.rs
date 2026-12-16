@@ -12,5 +12,8 @@ pub mod wsola;
 
 pub use core_id::CoreId;
 pub use libretro::{LayerFrame, LayerKind, LayerSlice, LibretroCore, VideoFrame};
-pub use saves::{DisplayModeId, GameMeta, GbPaletteId, NesPaletteId, R2Action, RagConfig, SaveStore, SlotInfo};
+pub use saves::{
+    DisplayModeId, GameMeta, GbPaletteId, Hd2dViewPreset, NesPaletteId, R2Action, RagConfig,
+    SaveStore, SlotInfo,
+};
 pub use session::{EmulatorSession, PlayMode};

@@ -285,12 +285,14 @@ def main() -> None:
             "-DUSE_ELF=OFF", "-DUSE_FFMPEG=OFF", "-DUSE_DISCORD_RPC=OFF",
             "-DUSE_LUA=OFF", "-DUSE_LZMA=OFF", "-DUSE_MINIZIP=OFF", "-DUSE_EPOXY=OFF",
             "-DENABLE_SCRIPTING=OFF", "-DUSE_GDB_STUB=OFF", "-DUSE_DEBUGGERS=OFF",
-            "-DM_CORE_GB=OFF", "-DM_CORE_GBA=ON",
+            "-DM_CORE_GB=OFF", "-DM_CORE_GBA=ON", "-DBUILD_LTO=OFF",
         ] + common_cmake_flags
         if is_msvc:
             cfg.append("-DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON")
         if is_wasm:
-            cfg += ["-DCMAKE_C_EXTENSIONS=ON", "-DCMAKE_C_FLAGS=-D_GNU_SOURCE"]
+            # Disable POSIX anonymous mmap()/munmap() on Emscripten so mGBA's VFileMemChunk
+            # savestates and RAM buffers use standard calloc()/free() inside WASM linear memory.
+            cfg += ["-DCMAKE_C_EXTENSIONS=ON", "-DCMAKE_C_FLAGS=-D_GNU_SOURCE -DDISABLE_ANON_MMAP"]
         run_cmd(cfg)
         bld = ["cmake", "--build", str(mgba_build), "--target", "mgba_libretro", "--parallel", str(args.jobs)]
         if is_msvc:

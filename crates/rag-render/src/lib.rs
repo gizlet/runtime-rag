@@ -5,5 +5,5 @@ pub mod presets;
 pub mod shaders;
 pub mod stage;
 
-pub use presets::{gb_palette_colors, mode_short_label, GbPaletteColors};
+pub use presets::{gb_palette_colors, mode_short_label, view_preset_label, GbPaletteColors};
 pub use stage::{RenderParams, StageRenderer};

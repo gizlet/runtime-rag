@@ -138,11 +138,12 @@ void main() {
 }
 "#;
 
-/// L1 GB Micro-Relief Optical Glass shader:
-/// - Live palette mapping for 4-shade DMG frames (passes GBC saturated color frames through)
-/// - 1px directional drop shadow cast by opaque LCD segments onto the reflective glass substrate
-/// - Crisp physical LCD dot-matrix pixel grid + inner glass bezel depth
-/// - Optional inter-frame LCD ghosting blend via `uPrevTex`
+/// L1 GB Micro-Relief Optical Glass shader (inspired by Pocket Museum's reflective LCD):
+/// - Live palette mapping for 4-shade DMG frames (passes GBC color frames through)
+/// - Softly feathered 5-tap directional micro-relief shadow cast by darker floating LCD ink onto
+///   the reflective glass substrate underneath, swinging 360° with Right Stick / pointer tilt
+/// - Opposite micro-lift parallax between ink and substrate + dynamic warm backplate glass sheen
+/// - Crisp physical LCD dot-matrix pixel grid + recessed glass bezel depth + LCD ghosting blend
 const GB_GLASS_BODY: &str = r#"
 uniform sampler2D texture0;
 uniform sampler2D uPrevTex;
@@ -154,6 +155,8 @@ uniform vec4 uPal2;
 uniform vec4 uPal3;
 uniform float uGhostMix;
 uniform float uApplyDmgPal;
+uniform vec2 uTilt;
+uniform vec2 uLightDir;
 
 vec3 mapDmg(vec3 rgb) {
     if (uApplyDmgPal < 0.5) {
@@ -168,40 +171,58 @@ vec3 mapDmg(vec3 rgb) {
 
 float pixelInk(vec3 rgb) {
     float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
-    return clamp(1.0 - lum, 0.0, 1.0);
+    // Shade-weighted relief density: lightest substrate (lum ~1) casts 0; darker ink casts denser shadow.
+    return smoothstep(0.14, 0.92, clamp(1.0 - lum, 0.0, 1.0));
+}
+
+float sampleInk(vec2 uv) {
+    vec2 c = clamp(uv, vec2(0.0), vec2(1.0));
+    vec3 r = mix(TEX(texture0, c).rgb, TEX(uPrevTex, c).rgb, uGhostMix);
+    return pixelInk(r);
 }
 
 void main() {
     vec2 uv = fragTexCoord;
     vec2 px = 1.0 / max(uSrcSize, vec2(1.0));
 
-    vec3 curRaw = TEX(texture0, uv).rgb;
-    vec3 prevRaw = TEX(uPrevTex, uv).rgb;
+    // Opposite micro-lift parallax on the floating LCD ink plane
+    vec2 inkUv = clamp(uv + uTilt * (px * 0.65), vec2(0.0), vec2(1.0));
+    vec3 curRaw = TEX(texture0, inkUv).rgb;
+    vec3 prevRaw = TEX(uPrevTex, inkUv).rgb;
     vec3 raw = mix(curRaw, prevRaw, uGhostMix);
 
     vec3 col = mapDmg(raw);
-
-    // Optical substrate shadow: sample pixel 1 native cell up-left (top-left ambient light)
-    vec2 shadowUv = clamp(uv - vec2(px.x * 0.72, px.y * 0.85), vec2(0.0), vec2(1.0));
-    vec3 upLeftRaw = mix(TEX(texture0, shadowUv).rgb, TEX(uPrevTex, shadowUv).rgb, uGhostMix);
-    float caster = pixelInk(upLeftRaw);
     float selfInk = pixelInk(raw);
-    // Cast soft shadow only onto lighter substrate beneath darker floating segments
-    float shadowAmt = max(0.0, caster - selfInk * 0.65) * 0.34;
-    vec3 shadowTint = uApplyDmgPal > 0.5 ? (uPal0.rgb * 0.65) : vec3(0.05, 0.06, 0.08);
+
+    // Subtle warm reflective backplate sheen shifting with tilt (strongest on exposed light glass)
+    vec2 sheenPos = vec2(0.30, 0.24) + uTilt * 0.16;
+    float sheenDist = length((uv - sheenPos) * vec2(1.0, 1.15));
+    float sheen = clamp(1.0 - sheenDist / 0.78, 0.0, 1.0);
+    sheen = sheen * sheen * (1.0 - selfInk * 0.72) * 0.14;
+    col = min(col + vec3(1.0, 0.98, 0.86) * sheen, vec3(1.0));
+
+    // Softly feathered 5-tap micro-relief shadow onto reflective glass substrate underneath
+    vec2 shBase = uv - uLightDir * (px * 1.85) - uTilt * (px * 0.45);
+    vec2 fr = px * 0.44;
+    float caster = sampleInk(shBase) * 0.36
+                 + (sampleInk(shBase + vec2( fr.x,  fr.y))
+                  + sampleInk(shBase + vec2(-fr.x,  fr.y))
+                  + sampleInk(shBase + vec2( fr.x, -fr.y))
+                  + sampleInk(shBase + vec2(-fr.x, -fr.y))) * 0.16;
+    float shadowAmt = max(0.0, caster - selfInk * 0.58) * 0.52;
+    vec3 shadowTint = uApplyDmgPal > 0.5 ? (uPal0.rgb * 0.58) : vec3(0.04, 0.05, 0.08);
     col = mix(col, shadowTint, shadowAmt);
 
-    // Subtle LCD dot-matrix cell gap
-    vec2 cell = fract(uv * uSrcSize);
+    // Physical LCD dot-matrix cell gap
+    vec2 cell = fract(inkUv * uSrcSize);
     float gridX = smoothstep(0.0, 0.08, cell.x) * smoothstep(1.0, 0.92, cell.x);
     float gridY = smoothstep(0.0, 0.08, cell.y) * smoothstep(1.0, 0.92, cell.y);
-    float grid = mix(0.86, 1.0, gridX * gridY);
-    col *= grid;
+    col *= mix(0.87, 1.0, gridX * gridY);
 
-    // Gentle reflective glass top-left highlight & recessed glass bezel shadow
-    vec2 edge = uv * (1.0 - uv);
-    float recess = clamp(pow(max(edge.x * edge.y * 22.0, 1e-5), 0.18), 0.0, 1.0);
-    col *= mix(0.76, 1.02, recess);
+    // Recessed reflective optical-glass peripheral vignette
+    vec2 vc = (uv - 0.5) * vec2(1.32, 1.44);
+    float vig = smoothstep(1.08, 0.42, length(vc));
+    col *= mix(0.68, 1.03, vig);
 
     OUT_COLOR = vec4(col, 1.0) * colDiffuse * fragColor;
 }
@@ -246,22 +267,26 @@ void main() {
 }
 "#;
 
-/// L2 HD-2D Layered Diorama Stage shader (single shader handling all passes:
-/// - `uPassMode == 0`: Background Far layer (hardware bilinear DOF soft focus + warm atmospheric vignette)
-/// - `uPassMode == 1`: Cast Shadow pass (soft hardware-bilinear single-tap drop shadow along `uShadowOffset`)
-/// - `uPassMode == 2`: Foreground / Midground / Sprite layer (anti-shimmer sharp-bilinear + smooth Z parallax + light pop)
-/// - `uPassMode == 3`: Flat Locked HUD layer (zero parallax, razor-sharp screen plane)
-/// ).
+/// L2 HD-2D Layered 3D Diorama Theater shader (paired with hardware 3D planes via `BeginMode3D`
+/// for perspective-correct straight geometry and zero fragment UV warp cost):
+/// - `uPassMode == 0`: Background Far layer (5-tap wide Gaussian DOF blur when detailed,
+///                     desaturation, atmospheric aerial haze, gallery studio spotlight & vignette)
+/// - `uPassMode == 1`: Cast Shadow pass (silky 5-tap bilinear / 9-tap point Gaussian penumbra
+///                     physically resting on the receiver Z plane behind the caster!)
+/// - `uPassMode == 2`: Midground / Stage / Foreground Sprite layer (optional fringe-free soft focus
+///                     for distant GBA midground, anti-shimmer sharp-bilinear for stage/sprites,
+///                     warm directional key-light lift on sprites, and matching theater vignette)
+/// - `uPassMode == 3`: Flat Locked HUD layer (drawn in 2D after `EndMode3D()`, zero blur/vignette)
 const HD2D_LAYER_BODY: &str = r#"
 uniform sampler2D texture0;
 uniform vec4 colDiffuse;
 uniform vec2 uSrcSize;
 uniform vec2 uDstSize;
-uniform vec2 uTilt;         // (tiltX, tiltY) camera parallax offset
-uniform vec2 uShadowOffset; // UV offset for soft cast shadow
 uniform float uDepth;       // Signed Z depth in [-1.0, +1.0]
-uniform float uPassMode;    // 0=BG_FAR+DOF, 1=Shadow, 2=Sharp Layer, 3=Flat HUD
+uniform float uPassMode;    // 0=BG_FAR+DOF, 1=Soft Shadow, 2=Stage/Sprite Layer, 3=Flat HUD
 uniform float uColorMode;   // 0=normal, 1=GBA color correct, 2=DMG 4-shade palette
+uniform float uBlur;        // Blur/feather radius in source texels (0=crisp)
+uniform float uShadowAlpha; // Pass 1: peak shadow opacity; Pass 0/2: aerial perspective haze mix
 uniform vec4 uPal0;
 uniform vec4 uPal1;
 uniform vec4 uPal2;
@@ -285,21 +310,6 @@ vec3 gbaCorrect(vec3 c) {
     return pow(clamp(corr, vec3(1e-5), vec3(1.0)), vec3(1.0 / 2.12));
 }
 
-// Project UV with crisp orthographic Z-depth zoom and smooth sub-pixel parallax shift.
-// Avoids trapezoidal keystone skew so straight pixel-art horizons and bricks never stair-step.
-vec2 projectLayerUv(vec2 uv) {
-    if (uPassMode > 2.5) {
-        return uv; // Flat HUD locked to screen plane!
-    }
-    vec2 centered = uv - 0.5;
-    // Depth zoom: nearer layers slightly larger, far layers slightly pulled back
-    float zoom = 1.0 - uDepth * 0.032;
-    vec2 p = centered * zoom;
-    // Smooth parallax shift driven by camera tilt * layer Z depth
-    p -= uTilt * (uDepth * 0.16);
-    return p + 0.5;
-}
-
 vec2 sharpUv(vec2 uv, vec2 srcSize, vec2 dstSize) {
     vec2 src = max(srcSize, vec2(1.0));
     vec2 texel = uv * src;
@@ -312,67 +322,124 @@ vec2 sharpUv(vec2 uv, vec2 srcSize, vec2 dstSize) {
 }
 
 void main() {
-    vec2 uv = projectLayerUv(fragTexCoord);
+    vec2 uv = fragTexCoord;
+    vec2 px = 1.0 / max(uSrcSize, vec2(1.0));
 
+    // Pass 1: Silky Feathered Penumbra Cast Shadow (tuned for RK3326 Mali-G31 60 FPS)
+    // uPassMode ~ 1.0 = 3-tap equilateral triangle (sprites), ~ 1.25 = fast 1-tap wide-feathered bilinear (scenery)
     if (uPassMode > 0.5 && uPassMode < 1.5) {
-        // Single-tap softly feathered drop shadow via hardware bilinear filtering
-        vec2 suv = uv - uShadowOffset;
-        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             discard;
         }
-        float a = smoothstep(0.32, 0.88, TEX(texture0, suv).a);
-        if (a < 0.02) discard;
-        // Soft warm-indigo diorama shadow
-        OUT_COLOR = vec4(0.03, 0.04, 0.09, a * 0.40);
+        vec2 d = px * max(uBlur, 0.8);
+        float a;
+        if (uColorMode > 0.5 && uColorMode < 1.5) {
+            // GBA layers use point sampling (fringe-free BLDALPHA): 5-tap rotated diamond softens cleanly.
+            a = TEX(texture0, uv).a * 0.28
+              + (TEX(texture0, clamp(uv + vec2( d.x,  d.y), vec2(0.0), vec2(1.0))).a
+               + TEX(texture0, clamp(uv + vec2(-d.x,  d.y), vec2(0.0), vec2(1.0))).a
+               + TEX(texture0, clamp(uv + vec2( d.x, -d.y), vec2(0.0), vec2(1.0))).a
+               + TEX(texture0, clamp(uv + vec2(-d.x, -d.y), vec2(0.0), vec2(1.0))).a) * 0.18;
+        } else if (uPassMode > 1.15) {
+            // Scenery shadow (BgMid): 1 hardware-bilinear tap with wide soft-feather ramp (0.04..0.96)
+            // stays silky at 2.5x–4x magnification while halving Mali-G31 texture bandwidth!
+            a = TEX(texture0, uv).a;
+        } else {
+            // Foreground sprite shadow (SprFront): 3 equilateral taps blend 12 texels isotropically!
+            a = (TEX(texture0, clamp(uv + vec2(0.0, -d.y), vec2(0.0), vec2(1.0))).a
+               + TEX(texture0, clamp(uv + vec2( d.x * 0.866, d.y * 0.5), vec2(0.0), vec2(1.0))).a
+               + TEX(texture0, clamp(uv + vec2(-d.x * 0.866, d.y * 0.5), vec2(0.0), vec2(1.0))).a) * 0.3333;
+        }
+        float sa = smoothstep(0.04, 0.96, a);
+        if (sa < 0.015) discard;
+        // Cool indigo-charcoal gallery diorama shadow
+        OUT_COLOR = vec4(0.028, 0.032, 0.072, sa * uShadowAlpha);
+        return;
+    }
+
+    // Pass 0: Far Background + Creamy Gaussian DOF + Aerial Perspective Haze + Studio Spotlight
+    if (uPassMode < 0.5) {
+        vec2 cuv = clamp(uv, vec2(0.002), vec2(0.998));
+        vec3 col;
+        if (uBlur > 0.05) {
+            vec2 d = px * uBlur;
+            col = TEX(texture0, cuv).rgb * 0.24
+                + (TEX(texture0, clamp(cuv + vec2( d.x,  d.y), vec2(0.002), vec2(0.998))).rgb
+                 + TEX(texture0, clamp(cuv + vec2(-d.x,  d.y), vec2(0.002), vec2(0.998))).rgb
+                 + TEX(texture0, clamp(cuv + vec2( d.x, -d.y), vec2(0.002), vec2(0.998))).rgb
+                 + TEX(texture0, clamp(cuv + vec2(-d.x, -d.y), vec2(0.002), vec2(0.998))).rgb) * 0.19;
+        } else {
+            col = TEX(texture0, cuv).rgb;
+        }
+        if (uColorMode > 1.5) {
+            col = mapDmgHd2d(col);
+        } else if (uColorMode > 0.5) {
+            col = gbaCorrect(col);
+        }
+        if (uBlur > 0.05) {
+            // Subtle atmospheric desaturation + Pocket-Museum cool aerial perspective haze
+            float luma = dot(col, vec3(0.299, 0.587, 0.114));
+            col = mix(vec3(luma), col, 0.86);
+            vec3 haze = (uColorMode > 1.5) ? uPal3.rgb : vec3(0.73, 0.84, 1.0);
+            col = mix(col, haze, uShadowAlpha);
+        }
+        // Fast combined gallery spotlight + theater vignette (6 MAD ops, zero sqrt on Mali-G31)
+        vec2 c0 = cuv - vec2(0.5, 0.44);
+        float vig = clamp(1.16 - dot(c0, c0) * 1.45, 0.62, 1.06);
+        col *= vig;
+
+        OUT_COLOR = vec4(col, 1.0) * colDiffuse * fragColor;
         return;
     }
 
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        if (uPassMode < 0.5) {
-            // Clamp far backdrop smoothly to edge color so tilt never exposes harsh seams
-            uv = clamp(uv, vec2(0.002), vec2(0.998));
-        } else {
-            discard;
-        }
+        discard;
     }
 
+    // Pass 2 (Stage/Mid/Sprites) & Pass 3 (Flat Locked HUD)
     vec4 texel;
-    if (uPassMode < 0.5) {
-        // Far BG uses hardware bilinear texture filtering for free DOF softening (1 tap vs 5 taps)
-        texel = TEX(texture0, uv);
-        if (uColorMode > 1.5) {
-            texel.rgb = mapDmgHd2d(texel.rgb);
-        } else if (uColorMode > 0.5) {
-            texel.rgb = gbaCorrect(texel.rgb);
-        }
-        texel.rgb *= 0.92;
-        // Fast theatrical vignette baked smoothly AFTER palette mapping (no pow() on Mali-G31)
-        vec2 edge = fragTexCoord * (1.0 - fragTexCoord);
-        float vig = sqrt(clamp(edge.x * edge.y * 16.0, 0.0, 1.0));
-        texel.rgb *= mix(0.82, 1.02, vig);
-        texel.a = 1.0;
-    } else {
-        if (uColorMode > 0.5 && uColorMode < 1.5) {
-            // GBA layers use straight alpha (BLDALPHA) with point sampling so edges stay fringe-free.
+    if (uColorMode > 0.5 && uColorMode < 1.5) {
+        if (uPassMode < 2.5 && uBlur > 0.05) {
+            // Subtle alpha-weighted soft focus for distant GBA midground behind foreground stage (fringe-free!)
+            vec2 d = px * uBlur;
+            vec4 c0 = TEX(texture0, uv);
+            vec4 c1 = TEX(texture0, clamp(uv + vec2( d.x, 0.0), vec2(0.0), vec2(1.0)));
+            vec4 c2 = TEX(texture0, clamp(uv - vec2( d.x, 0.0), vec2(0.0), vec2(1.0)));
+            vec4 c3 = TEX(texture0, clamp(uv + vec2( 0.0, d.y), vec2(0.0), vec2(1.0)));
+            vec4 c4 = TEX(texture0, clamp(uv - vec2( 0.0, d.y), vec2(0.0), vec2(1.0)));
+            float wa = c0.a * 0.44 + (c1.a + c2.a + c3.a + c4.a) * 0.14;
+            if (wa < 0.04) discard;
+            vec3 wsum = c0.rgb * (c0.a * 0.44)
+                      + (c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a + c4.rgb * c4.a) * 0.14;
+            texel = vec4(gbaCorrect(wsum / wa), wa);
+        } else {
             texel = TEX(texture0, uv);
             if (texel.a < 0.04) discard;
             texel.rgb = gbaCorrect(texel.rgb);
-        } else {
-            // NES & GB/GBC layers store opaque pixels (a=1) and transparent (0,0,0,0),
-            // which is exact premultiplied alpha; un-premultiply sharp-bilinear edge blends.
-            vec2 suv = sharpUv(uv, uSrcSize, uDstSize);
-            texel = TEX(texture0, suv);
-            if (texel.a < 0.04) discard;
-            if (texel.a < 0.995) {
-                texel.rgb /= texel.a;
-            }
-            if (uColorMode > 1.5) {
-                texel.rgb = mapDmgHd2d(texel.rgb);
-            }
         }
-        // Subtle warm directional rim lift on midground & foreground sprites
-        if (uPassMode > 1.5 && uPassMode < 2.5 && uDepth > 0.25) {
-            texel.rgb = min(texel.rgb * 1.04 + vec3(0.012, 0.010, 0.004), vec3(1.0));
+    } else {
+        // NES & GB/GBC layers store opaque pixels (a=1) and transparent (0,0,0,0),
+        // which is exact premultiplied alpha; un-premultiply sharp-bilinear edge blends.
+        vec2 suv = sharpUv(uv, uSrcSize, uDstSize);
+        texel = TEX(texture0, suv);
+        if (texel.a < 0.04) discard;
+        if (texel.a < 0.995) {
+            texel.rgb /= texel.a;
+        }
+        if (uColorMode > 1.5) {
+            texel.rgb = mapDmgHd2d(texel.rgb);
+        }
+    }
+
+    if (uPassMode < 2.5) {
+        // Optional subtle aerial haze on midground layers behind foreground stage
+        if (uShadowAlpha > 0.005) {
+            vec3 haze = (uColorMode > 1.5) ? uPal3.rgb : vec3(0.73, 0.84, 1.0);
+            texel.rgb = mix(texel.rgb, haze, uShadowAlpha);
+        }
+        // Subtle warm key-light highlight pop on foreground characters/sprites
+        if (uDepth > 0.14) {
+            texel.rgb = min(texel.rgb * 1.045 + vec3(0.014, 0.011, 0.004), vec3(1.0));
         }
     }
 
@@ -395,6 +462,8 @@ pub struct ShaderBank {
     pub gb_pal: [i32; 4],
     pub gb_ghost_mix: i32,
     pub gb_apply_dmg_pal: i32,
+    pub gb_tilt: i32,
+    pub gb_light_dir: i32,
 
     pub gba_lcd: ffi::Shader,
     pub gba_prev_tex: i32,
@@ -404,11 +473,11 @@ pub struct ShaderBank {
     pub hd2d: ffi::Shader,
     pub hd2d_src_size: i32,
     pub hd2d_dst_size: i32,
-    pub hd2d_tilt: i32,
-    pub hd2d_shadow_offset: i32,
     pub hd2d_depth: i32,
     pub hd2d_pass_mode: i32,
     pub hd2d_color_mode: i32,
+    pub hd2d_blur: i32,
+    pub hd2d_shadow_alpha: i32,
     pub hd2d_pal: [i32; 4],
 }
 
@@ -441,6 +510,8 @@ impl ShaderBank {
                 ],
                 gb_ghost_mix: loc(gb_glass, c"uGhostMix"),
                 gb_apply_dmg_pal: loc(gb_glass, c"uApplyDmgPal"),
+                gb_tilt: loc(gb_glass, c"uTilt"),
+                gb_light_dir: loc(gb_glass, c"uLightDir"),
 
                 gba_lcd,
                 gba_prev_tex: loc(gba_lcd, c"uPrevTex"),
@@ -450,11 +521,11 @@ impl ShaderBank {
                 hd2d,
                 hd2d_src_size: loc(hd2d, c"uSrcSize"),
                 hd2d_dst_size: loc(hd2d, c"uDstSize"),
-                hd2d_tilt: loc(hd2d, c"uTilt"),
-                hd2d_shadow_offset: loc(hd2d, c"uShadowOffset"),
                 hd2d_depth: loc(hd2d, c"uDepth"),
                 hd2d_pass_mode: loc(hd2d, c"uPassMode"),
                 hd2d_color_mode: loc(hd2d, c"uColorMode"),
+                hd2d_blur: loc(hd2d, c"uBlur"),
+                hd2d_shadow_alpha: loc(hd2d, c"uShadowAlpha"),
                 hd2d_pal: [
                     loc(hd2d, c"uPal0"),
                     loc(hd2d, c"uPal1"),

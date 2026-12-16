@@ -777,3 +777,25 @@
  
  	if (GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) != 0) {
  		if (softwareRenderer->bg[2].enabled == ENABLED_MAX) {
+--- a/src/gba/savedata.c
++++ b/src/gba/savedata.c
+@@ -702,7 +702,7 @@
+ 	state->savedata.command = savedata->command;
+ 	GBASerializedSavedataFlags flags = 0;
+ 	flags = GBASerializedSavedataFlagsSetFlashState(flags, savedata->flashState);
+-	flags = GBASerializedSavedataFlagsTestFillFlashBank(flags, savedata->currentBank == &savedata->data[0x10000]);
++	flags = GBASerializedSavedataFlagsTestFillFlashBank(flags, savedata->data && savedata->currentBank == &savedata->data[0x10000]);
+ 
+ 	if (mTimingIsScheduled(savedata->timing, &savedata->dust)) {
+ 		STORE_32(savedata->dust.when - mTimingCurrentTime(savedata->timing), 0, &state->savedata.settlingDust);
+--- a/src/util/hash.c
++++ b/src/util/hash.c
+@@ -29,7 +29,7 @@
+ 
+ static FORCE_INLINE uint32_t getblock32(const uint32_t* p, ssize_t i) {
+ 	uint32_t ret;
+-	LOAD_32LE(ret, i << 2, p);
++	LOAD_32LE(ret, i * 4, p);
+ 	return ret;
+ }
+ 
