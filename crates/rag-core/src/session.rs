@@ -147,6 +147,8 @@ pub struct EmulatorSession {
     /// Active speed multiplier (`0.25..=4.0`). `1.0` = normal, `< 1.0` = Bullet Time, `> 1.0` = Fast Forward.
     pub active_speed: f32,
     audio_rate_nudge: f64,
+    /// `frame_count` of the most recent `self.video` contents (tracks skipped 2D frames in HD-2D).
+    video_synced_frame: u64,
     pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
@@ -313,6 +315,7 @@ impl EmulatorSession {
             session_start_unix: now_unix(),
             active_speed: 1.0,
             audio_rate_nudge: 1.0,
+            video_synced_frame: 0,
             pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
@@ -347,9 +350,23 @@ impl EmulatorSession {
     }
 
     pub fn set_display_mode(&mut self, mode: crate::saves::DisplayModeId) {
+        if !mode.is_hd2d() {
+            self.ensure_video_synced();
+        }
         self.config.display_mode = mode;
         self.core.set_layers_enabled(mode.is_hd2d());
         let _ = self.store.save_config(&self.config);
+    }
+
+    /// Ensure `self.video` reflects the latest emulated frame even when HD-2D skipped per-frame
+    /// 2D conversion (used by screenshots, save thumbnails, rewind/replay guards, and L1 switches).
+    pub fn ensure_video_synced(&mut self) {
+        if self.video_synced_frame < self.frame_count
+            && !self.layers.fallback_2d
+            && composite_layers_into_video(&self.layers, &mut self.video)
+        {
+            self.video_synced_frame = self.frame_count;
+        }
     }
 
     pub fn is_dmg_gb(&self) -> bool {
@@ -521,7 +538,9 @@ impl EmulatorSession {
         if in_rate >= 8000.0 {
             self.resampler.set_in_rate(in_rate * self.audio_rate_nudge);
         }
-        self.core.copy_video_frame(&mut self.video);
+        if self.core.copy_video_frame(&mut self.video) {
+            self.video_synced_frame = self.frame_count;
+        }
         self.core.copy_layer_frame(&mut self.layers);
 
         self.raw_audio_scratch.clear();
@@ -559,6 +578,7 @@ impl EmulatorSession {
         if self.rewind.is_empty() {
             return false;
         }
+        self.ensure_video_synced();
         self.scrub_guard = LiveSnapshotGuard::capture(
             self.core.serialize(),
             self.core.read_sram(),
@@ -608,6 +628,7 @@ impl EmulatorSession {
         let Some((mut pb, skip_inside)) = self.replay_rec.build_playback(window_frames, speed) else {
             return false;
         };
+        self.ensure_video_synced();
         let live_guard = LiveSnapshotGuard::capture(
             self.core.serialize(),
             self.core.read_sram(),
@@ -656,6 +677,7 @@ impl EmulatorSession {
     }
 
     pub fn save_slot(&mut self, slot: usize) -> Result<(), String> {
+        self.ensure_video_synced();
         let state = self
             .core
             .serialize()
@@ -771,7 +793,8 @@ impl EmulatorSession {
         }
     }
 
-    pub fn export_screenshot(&self) -> Result<PathBuf, String> {
+    pub fn export_screenshot(&mut self) -> Result<PathBuf, String> {
+        self.ensure_video_synced();
         let path = self.store.next_screenshot_path();
         write_png_rgba(&path, self.video.width, self.video.height, &self.video.rgba)?;
         Ok(path)
@@ -835,6 +858,51 @@ impl SaveStore {
     }
 }
 
+fn composite_layers_into_video(layers: &LayerFrame, video: &mut VideoFrame) -> bool {
+    let Some(base) = layers.slices.first() else {
+        return false;
+    };
+    let w = base.width as usize;
+    let h = base.height as usize;
+    let byte_len = w.saturating_mul(h).saturating_mul(4);
+    if byte_len == 0 || base.rgba.len() < byte_len {
+        return false;
+    }
+    video.width = base.width as u32;
+    video.height = base.height as u32;
+    video.rgba.clear();
+    video.rgba.extend_from_slice(&base.rgba[..byte_len]);
+    for px in video.rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    for slice in layers.slices.iter().skip(1) {
+        if slice.width as usize != w || slice.height as usize != h || slice.rgba.len() < byte_len {
+            continue;
+        }
+        for (dst, src) in video.rgba.chunks_exact_mut(4).zip(slice.rgba[..byte_len].chunks_exact(4))
+        {
+            let a = src[3] as u16;
+            if a == 0 {
+                continue;
+            }
+            if a == 255 {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 255;
+            } else {
+                let inv = 255 - a;
+                dst[0] = ((src[0] as u16 * a + dst[0] as u16 * inv + 127) / 255) as u8;
+                dst[1] = ((src[1] as u16 * a + dst[1] as u16 * inv + 127) / 255) as u8;
+                dst[2] = ((src[2] as u16 * a + dst[2] as u16 * inv + 127) / 255) as u8;
+                dst[3] = 255;
+            }
+        }
+    }
+    video.frame_seq = video.frame_seq.wrapping_add(1);
+    true
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -847,6 +915,37 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_layers_into_video_blends_slices_back_to_front() {
+        let layers = LayerFrame {
+            slices: vec![
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::BgFar,
+                    width: 2,
+                    height: 1,
+                    depth_hint: -0.6,
+                    cast_shadow: false,
+                    rgba: vec![10, 20, 30, 255, 100, 100, 100, 255],
+                },
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::SprFront,
+                    width: 2,
+                    height: 1,
+                    depth_hint: 0.5,
+                    cast_shadow: true,
+                    rgba: vec![0, 0, 0, 0, 200, 50, 0, 255],
+                },
+            ],
+            fallback_2d: false,
+            frame_seq: 42,
+        };
+        let mut video = VideoFrame::default();
+        assert!(composite_layers_into_video(&layers, &mut video));
+        assert_eq!((video.width, video.height), (2, 1));
+        assert_eq!(video.rgba, vec![10, 20, 30, 255, 200, 50, 0, 255]);
+        assert_eq!(video.frame_seq, 1);
+    }
 
     #[test]
     fn frame_pacer_matches_core_fps_across_display_rates() {

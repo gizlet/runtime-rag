@@ -361,12 +361,13 @@ impl StageRenderer {
                     } else {
                         compute_active_y(w, h, &slice.rgba)
                     };
-                    self.layer_slots[i].active_y = bounds;
                     if bounds.is_some() {
                         // Hardware bilinear enables smooth 1-tap DOF on BgFar, softly feathered
                         // 1-tap shadows, and anti-shimmer sharp-bilinear parallax on crisp layers.
+                        // Assign `active_y` AFTER `upload()` because initial allocation calls `unload()`.
                         self.layer_slots[i].upload(w, h, &slice.rgba, true, true);
                     }
+                    self.layer_slots[i].active_y = bounds;
                 }
                 for slot in self.layer_slots.iter_mut().skip(layers.slices.len().min(MAX_LAYERS)) {
                     slot.active_y = None;

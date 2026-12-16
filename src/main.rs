@@ -532,6 +532,7 @@ fn run_headless(opts: &CliOpts) -> Result<(), String> {
     log_lines.push(summary);
 
     if let Some(ref cap) = opts.capture_path {
+        session.ensure_video_synced();
         rag_core::replay::write_png_rgba(
             cap,
             session.video.width,
