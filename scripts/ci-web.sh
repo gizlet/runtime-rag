@@ -117,8 +117,10 @@ for pair in "nes:test.nes" "gb:test.gb" "gba:test.gba"; do
     packed="$project/build/wasm-packed-$slug"
     rm -rf "$packed"
     ./scripts/pack-web-rom.sh "dist/web-releases/rag-$slug-web-$version.tar.gz" "$smoke_roms/$rom" "$packed" --title "RAG Smoke $slug"
-    if ! GIZLET_INPUT_SDK="$device_input/web/src" RAG_WEB_DIR="$packed" node web/playtest.mjs; then
+    play_err="$project/build/wasm-playtest-$slug.err"
+    if ! DEBUG="pw:browser*" GIZLET_INPUT_SDK="$device_input/web/src" RAG_WEB_DIR="$packed" node web/playtest.mjs 2>"$play_err"; then
         echo "Playwright verification FAILED for rag-$slug-web" >&2
+        tail -n 120 "$play_err" >&2 || true
         playtest_failed=1
     fi
 done

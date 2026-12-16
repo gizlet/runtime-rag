@@ -30,14 +30,19 @@ const CAM_DISTANCE: f32 = 3.2;
 const CAM_FOVY_DEG: f32 = 36.0;
 
 /// Plan which layer slices emit a cast-shadow pass while strictly keeping total HD-2D
-/// game layer draw calls (`active_layers + active_shadows`) at or below `MAX_HD2D_DRAW_CALLS` (8).
-pub fn plan_hd2d_shadows(slices: &[rag_core::LayerSlice], depth_mul: f32) -> [bool; MAX_LAYERS] {
+/// game draw calls (`active_layers + active_shadows + reserve_draws`) at or below
+/// `MAX_HD2D_DRAW_CALLS` (8), where `reserve_draws` accounts for WideStage backing + rim quads.
+pub fn plan_hd2d_shadows(
+    slices: &[rag_core::LayerSlice],
+    depth_mul: f32,
+    reserve_draws: usize,
+) -> [bool; MAX_LAYERS] {
     let mut emit_shadow = [false; MAX_LAYERS];
     let count = slices.len().min(MAX_LAYERS);
-    if depth_mul <= 0.05 || count >= MAX_HD2D_DRAW_CALLS {
+    if depth_mul <= 0.05 || count + reserve_draws >= MAX_HD2D_DRAW_CALLS {
         return emit_shadow;
     }
-    let mut shadow_budget = MAX_HD2D_DRAW_CALLS - count;
+    let mut shadow_budget = MAX_HD2D_DRAW_CALLS - (count + reserve_draws);
     // Favor the most visually prominent shadow casters first when all 6 slices are active.
     let priority_order = [
         LayerKind::SprFront,
@@ -862,8 +867,11 @@ impl StageRenderer {
                 self.layer_slots[*i].is_ready() && !self.layer_slots[*i].active_bands.is_empty()
             })
             .count();
-        let planned_shadows = plan_hd2d_shadows(slices, depth_mul);
-        let mut remaining_shadows = MAX_HD2D_DRAW_CALLS.saturating_sub(active_count);
+        // WideStage shadow-box mode emits 2 extra geometry draws (dark backing plate + brass front rim).
+        let reserve_draws = if full_bleed { 0 } else { 2 };
+        let planned_shadows = plan_hd2d_shadows(slices, depth_mul, reserve_draws);
+        let mut remaining_shadows = MAX_HD2D_DRAW_CALLS.saturating_sub(active_count + reserve_draws);
+        let mut draws = 0u32;
 
         unsafe {
             if need_scissor {
@@ -887,6 +895,7 @@ impl StageRenderer {
                 let bh = base_hh * z_sc;
                 draw_3d_color_quad(bw * 1.020, bh * 1.024, z_box, [14, 16, 26, 248]);
                 ffi::rlDrawRenderBatchActive();
+                draws += 1;
             }
 
             set_vec2(sh, self.shaders.hd2d_dst_size, dst_sz);
@@ -900,7 +909,6 @@ impl StageRenderer {
             ffi::BeginShaderMode(sh);
         }
 
-        let mut draws = 0u32;
         let mut hud_idx: Option<usize> = None;
 
         for (i, slice) in slices.iter().enumerate() {
@@ -1067,6 +1075,7 @@ impl StageRenderer {
                 let rh = base_hh * z_sc;
                 draw_3d_frame_border(rw, rh, z_rim, 0.014, [235, 184, 84, 185]);
                 ffi::rlDrawRenderBatchActive();
+                draws += 1;
             }
         } else {
             unsafe {
@@ -1315,7 +1324,7 @@ mod tests {
             mk_slice(LayerKind::SprFront, true),
             mk_slice(LayerKind::Hud, false),
         ];
-        let shadows = plan_hd2d_shadows(&slices, 1.0);
+        let shadows = plan_hd2d_shadows(&slices, 1.0, 0);
         let shadow_count = shadows.iter().filter(|&&b| b).count();
         let total_draws = slices.len() + shadow_count;
         assert!(total_draws <= MAX_HD2D_DRAW_CALLS, "expected <= 8 draws, got {total_draws}");
@@ -1324,6 +1333,23 @@ mod tests {
         assert!(shadows[4], "SprFront should retain cast shadow");
         assert!(shadows[3], "BgNear should retain cast shadow");
         assert!(!shadows[2], "BgMid shadow must be budgeted away in 6-layer scenes");
+
+        // WideStage reserves 2 draws (backing plate + brass rim): 6 slices + 2 chrome = 8 draws (0 shadows).
+        let wide_shadows = plan_hd2d_shadows(&slices, 1.0, 2);
+        let wide_shadow_count = wide_shadows.iter().filter(|&&b| b).count();
+        assert_eq!(wide_shadow_count, 0);
+        assert!(slices.len() + wide_shadow_count + 2 <= MAX_HD2D_DRAW_CALLS);
+
+        // 4-layer NES scene in WideStage (4 slices + 2 chrome = 6) keeps 2 shadows (<= 8 draws).
+        let nes_slices = vec![
+            mk_slice(LayerKind::BgFar, false),
+            mk_slice(LayerKind::BgMid, true),
+            mk_slice(LayerKind::SprFront, true),
+            mk_slice(LayerKind::Hud, false),
+        ];
+        let nes_wide = plan_hd2d_shadows(&nes_slices, 1.0, 2);
+        assert_eq!(nes_wide.iter().filter(|&&b| b).count(), 2);
+        assert!(nes_slices.len() + 2 + 2 <= MAX_HD2D_DRAW_CALLS);
     }
 
     #[test]
