@@ -121,12 +121,6 @@ for pair in "nes:test.nes" "gb:test.gb" "gba:test.gba"; do
     if ! DEBUG="pw:browser*" GIZLET_INPUT_SDK="$device_input/web/src" RAG_WEB_DIR="$packed" node web/playtest.mjs 2>"$play_err"; then
         echo "Playwright verification FAILED for rag-$slug-web" >&2
         tail -n 120 "$play_err" >&2 || true
-        echo "=== DIAG 1: Retry rag-$slug-web with --js-flags=--no-wasm-tier-up ===" >&2
-        if RAG_JS_FLAGS="--no-wasm-tier-up" GIZLET_INPUT_SDK="$device_input/web/src" RAG_WEB_DIR="$packed" node web/playtest.mjs; then
-            echo "DIAG 1 RESULT: PASSED with --no-wasm-tier-up (V8 Turboshaft issue)!" >&2
-        else
-            echo "DIAG 1 RESULT: STILL FAILED with --no-wasm-tier-up" >&2
-        fi
         case "$slug" in
             nes) df="core-nestopia" ;;
             gb)  df="core-gambatte" ;;
@@ -141,7 +135,7 @@ for pair in "nes:test.nes" "gb:test.gb" "gba:test.gba"; do
             -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sINITIAL_MEMORY=134217728 -C link-arg=-sSTACK_SIZE=4194304 \
             -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
             -C link-arg=-sMALLOC=emmalloc-memvalidate -C link-arg=-sSTACK_OVERFLOW_CHECK=2 -C link-arg=-sASSERTIONS=2 -C link-arg=-g2 \
-            -C "link-arg=-sEXPORTED_FUNCTIONS=_main,_rag_web_checkpoint" \
+            -C "link-arg=-sEXPORTED_FUNCTIONS=_main,_rag_web_checkpoint,_emmalloc_validate_memory_regions" \
             -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,addRunDependency,removeRunDependency" || true
         cp "target/$target/release/rag.js" "target/$target/release/rag.wasm" "$packed/" || true
         if GIZLET_INPUT_SDK="$device_input/web/src" RAG_WEB_DIR="$packed" node web/playtest.mjs; then

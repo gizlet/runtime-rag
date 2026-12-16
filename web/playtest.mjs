@@ -132,6 +132,8 @@ try {
       errors.push(m.text());
     } else if (t === "warning") {
       console.error(`[playtest] console.warn: ${m.text()}`);
+    } else if (m.text().includes("[rag-diag]")) {
+      console.error(`[playtest] ${m.text()}`);
     }
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/rag/`);
