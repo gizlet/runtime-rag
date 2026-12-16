@@ -352,19 +352,23 @@ void main() {
         texel.rgb *= mix(0.82, 1.02, vig);
         texel.a = 1.0;
     } else {
-        vec2 suv = sharpUv(uv, uSrcSize, uDstSize);
-        texel = TEX(texture0, suv);
-        if (texel.a < 0.04) discard;
-        // NES & GB/GBC layers store opaque pixels (a=1) and transparent (0,0,0,0),
-        // which is exact premultiplied alpha; un-premultiply edge blends to avoid dark fringes.
-        // GBA layers may carry non-premultiplied semi-transparent alpha, so skip un-premultiply there.
-        if ((uColorMode < 0.5 || uColorMode > 1.5) && texel.a < 0.995) {
-            texel.rgb /= texel.a;
-        }
-        if (uColorMode > 1.5) {
-            texel.rgb = mapDmgHd2d(texel.rgb);
-        } else if (uColorMode > 0.5) {
+        if (uColorMode > 0.5 && uColorMode < 1.5) {
+            // GBA layers use straight alpha (BLDALPHA) with point sampling so edges stay fringe-free.
+            texel = TEX(texture0, uv);
+            if (texel.a < 0.04) discard;
             texel.rgb = gbaCorrect(texel.rgb);
+        } else {
+            // NES & GB/GBC layers store opaque pixels (a=1) and transparent (0,0,0,0),
+            // which is exact premultiplied alpha; un-premultiply sharp-bilinear edge blends.
+            vec2 suv = sharpUv(uv, uSrcSize, uDstSize);
+            texel = TEX(texture0, suv);
+            if (texel.a < 0.04) discard;
+            if (texel.a < 0.995) {
+                texel.rgb /= texel.a;
+            }
+            if (uColorMode > 1.5) {
+                texel.rgb = mapDmgHd2d(texel.rgb);
+            }
         }
         // Subtle warm directional rim lift on midground & foreground sprites
         if (uPassMode > 1.5 && uPassMode < 2.5 && uDepth > 0.25) {

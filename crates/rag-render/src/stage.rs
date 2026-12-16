@@ -353,7 +353,7 @@ impl StageRenderer {
 
     /// Upload only the textures actually needed by the active render path (`L1` vs `L2 HD-2D`).
     /// Call before `BeginDrawing()` so Panfrost never splits render passes mid-frame.
-    pub fn upload(&mut self, video: &VideoFrame, layers: &LayerFrame, mode: DisplayModeId) {
+    pub fn upload(&mut self, video: &VideoFrame, layers: &LayerFrame, core: CoreId, mode: DisplayModeId) {
         let want_hd2d = mode.is_hd2d() && !layers.fallback_2d && !layers.slices.is_empty();
         if want_hd2d {
             if layers.frame_seq != self.last_layer_seq {
@@ -366,10 +366,13 @@ impl StageRenderer {
                         compute_active_y(w, h, &slice.rgba)
                     };
                     if bounds.is_some() {
-                        // Hardware bilinear enables smooth 1-tap DOF on BgFar, softly feathered
-                        // 1-tap shadows, and anti-shimmer sharp-bilinear parallax on crisp layers.
+                        // NES & GB/GBC layers have binary alpha (0 or 255), so hardware bilinear
+                        // + sharpUv + un-premultiply gives shimmer-free edges and smooth shadows.
+                        // GBA layers carry straight semi-transparent alpha (BLDALPHA), so retain
+                        // point sampling on non-BgFar layers to prevent dark transparent fringes.
+                        let bilinear = core != CoreId::Mgba || slice.kind == LayerKind::BgFar;
                         // Assign `active_y` AFTER `upload()` because initial allocation calls `unload()`.
-                        self.layer_slots[i].upload(w, h, &slice.rgba, true, true);
+                        self.layer_slots[i].upload(w, h, &slice.rgba, bilinear, true);
                     }
                     self.layer_slots[i].active_y = bounds;
                 }

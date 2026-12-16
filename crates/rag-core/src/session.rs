@@ -460,6 +460,10 @@ impl EmulatorSession {
     fn step_live_frame(&mut self, joypad_bits: u16, suppress_video: bool, allow_run_ahead: bool) {
         // Record replay keyframe + input stream before running the frame.
         if self.replay_rec.needs_keyframe() {
+            #[cfg(target_os = "emscripten")]
+            if self.frame_count == 0 {
+                println!("[rag-web] f0:key");
+            }
             if let Some(state) = self.core.serialize() {
                 self.replay_rec.start_segment(self.frame_count, &state);
             }
@@ -473,6 +477,10 @@ impl EmulatorSession {
             && (self.active_speed - 1.0).abs() < 0.05
             && matches!(self.core_id, CoreId::Nestopia | CoreId::Gambatte);
 
+        #[cfg(target_os = "emscripten")]
+        if self.frame_count == 0 {
+            println!("[rag-web] f0:run");
+        }
         if use_run_ahead {
             // Frame N (canonical state — suppress both video & audio so N+1 supplies A/V)
             self.core.run_frame(joypad_bits, true, true);
@@ -492,6 +500,10 @@ impl EmulatorSession {
 
         // Capture visual rewind snapshot every 0.5s (30 frames).
         if self.config.rewind_enabled && self.rewind.should_capture(self.frame_count) {
+            #[cfg(target_os = "emscripten")]
+            if self.frame_count == 1 {
+                println!("[rag-web] f0:rw");
+            }
             if !suppress_video && self.core.copy_video_frame(&mut self.video) {
                 self.video_skipped_in_hd2d = false;
             }
@@ -504,6 +516,10 @@ impl EmulatorSession {
                     self.video.height,
                 );
             }
+        }
+        #[cfg(target_os = "emscripten")]
+        if self.frame_count == 1 {
+            println!("[rag-web] f0:live-done");
         }
     }
 
@@ -870,10 +886,11 @@ impl SaveStore {
 }
 
 /// Schedule emulated frames for one host display tick.
-/// When `lock_one_step` is true at 1.0× speed on a matching ~60 Hz display, lock strictly to 1
-/// emulated step ONLY when the refresh arrived on cadence (within ±10% of `frame_period` and no
-/// accumulated catch-up debt), eliminating 0/2-frame scroll judder at 60 Hz while preserving full
-/// elapsed-time catch-up under sustained overload (e.g. 20 ms ticks = 50 FPS).
+/// When `lock_one_step` is true at 1.0× speed on a matching ~60 Hz display, apply a lossless
+/// ±0.25-frame hysteresis deadband around 1.0 (`[0.75, 1.75)`) while ALWAYS preserving fractional
+/// timing error in `pacer.accum`. On-time 60 Hz refreshes with minor jitter lock cleanly to 1 step
+/// with zero 0/2-frame scroll judder, while any sustained overload (even mild 18 ms ticks) builds
+/// debt and emits catch-up steps without losing emulation time or starving audio.
 fn schedule_live_steps(
     pacer: &mut FramePacer,
     dt_secs: f64,
@@ -881,11 +898,20 @@ fn schedule_live_steps(
     speed: f64,
     lock_one_step: bool,
 ) -> u32 {
-    let frame_period = 1.0 / core_fps.max(1.0);
-    let on_cadence = (dt_secs - frame_period).abs() <= frame_period * 0.10;
-    if lock_one_step && (speed - 1.0).abs() < 0.02 && on_cadence && pacer.accum < 0.5 {
-        pacer.reset();
-        1
+    if lock_one_step && (speed - 1.0).abs() < 0.02 {
+        let dt = dt_secs.clamp(0.0, 0.1);
+        let rate = core_fps.max(1.0) * speed.clamp(0.1, 8.0);
+        pacer.accum = (pacer.accum + dt * rate).min(4.0);
+        if pacer.accum >= 0.75 && pacer.accum < 1.75 {
+            pacer.accum -= 1.0;
+            1
+        } else if pacer.accum >= 1.75 {
+            let steps = (pacer.accum + 0.25).floor().min(4.0) as u32;
+            pacer.accum -= f64::from(steps);
+            steps
+        } else {
+            0
+        }
     } else {
         pacer.advance(dt_secs, core_fps, speed)
     }
@@ -983,19 +1009,31 @@ mod tests {
     #[test]
     fn vsync_lock_catches_up_when_render_tick_misses_deadline() {
         let mut pacer = FramePacer::new();
-        // Normal on-time 60 Hz refreshes lock cleanly to 1 step with zero jitter.
-        for _ in 0..10 {
-            assert_eq!(schedule_live_steps(&mut pacer, 1.0 / 60.0, 60.1, 1.0, true), 1);
+        // Jittery 60 Hz refreshes around 16.67 ms lock cleanly to 1 step with zero 0/2-step judder.
+        for i in 0..20 {
+            let dt = if i % 2 == 0 { 0.0162 } else { 0.0171 };
+            assert_eq!(schedule_live_steps(&mut pacer, dt, 60.0, 1.0, true), 1);
         }
-        // Sustained 20 ms ticks (50 Hz render load, below 1.5x threshold) must preserve
-        // elapsed-time debt and still emulate ~60 frames across 1.0 second!
-        let mut total_50hz = 0u32;
-        for _ in 0..50 {
-            total_50hz += schedule_live_steps(&mut pacer, 0.020, 60.1, 1.0, true);
+        // Mild sustained overload (18 ms ticks = 55.6 Hz, inside ±10%) must preserve all timing
+        // debt and emulate ~1,082 frames across 1,000 ticks at 60.1 Hz.
+        let mut pacer_18ms = FramePacer::new();
+        let mut total_18ms = 0u32;
+        for _ in 0..1000 {
+            total_18ms += schedule_live_steps(&mut pacer_18ms, 0.018, 60.1, 1.0, true);
         }
         assert!(
-            (59..=61).contains(&total_50hz),
-            "sustained 20 ms ticks must maintain ~60 emulated frames/sec, got {total_50hz}"
+            (1080..=1084).contains(&total_18ms),
+            "sustained 18 ms ticks must emulate ~1082 frames/18s at 60.1 Hz, got {total_18ms}"
+        );
+        // Heavier sustained overload (20 ms ticks = 50 Hz) must emulate ~60 frames across 1.0 s.
+        let mut pacer_20ms = FramePacer::new();
+        let mut total_20ms = 0u32;
+        for _ in 0..50 {
+            total_20ms += schedule_live_steps(&mut pacer_20ms, 0.020, 60.1, 1.0, true);
+        }
+        assert!(
+            (59..=61).contains(&total_20ms),
+            "sustained 20 ms ticks must maintain ~60 emulated frames/sec, got {total_20ms}"
         );
     }
 

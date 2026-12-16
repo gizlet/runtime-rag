@@ -1366,6 +1366,7 @@ impl RagApp {
         self.stage.upload(
             &self.session.video,
             &self.session.layers,
+            self.session.core_id,
             self.session.config.display_mode,
         );
         if self.session.mode == PlayMode::RewindScrub {
