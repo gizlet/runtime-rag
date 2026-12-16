@@ -110,7 +110,7 @@ impl HudTimeline {
         if let Some(cur_id) = rewind.entry_id(cur) {
             if !self.preview.is_loaded(cur_id) && rewind.thumbnail_rgba(cur, &mut self.rgba_scratch)
             {
-                self.preview.upload(cur_id, &self.rgba_scratch, true);
+                self.preview.upload(cur_id, &self.rgba_scratch, false);
             }
         }
         let window_start = if n <= STRIP_SLOTS {
@@ -154,7 +154,7 @@ impl HudTimeline {
         let text_hi = rgb(0xEAEDF5);
         let text_dim = rgb(0x9AA6BE);
 
-        // 1. Rewind Timeline Scrub UI
+        // 1. Rewind Timeline Scrub UI (Pocket-Museum dark-glass docked timeline)
         if mode == PlayMode::RewindScrub && !rewind.is_empty() {
             // Draw the selected historical frame thumbnail stretched into the game viewport!
             if self.preview.tex.id != 0 && p.scale > 0.0 {
@@ -163,17 +163,17 @@ impl HudTimeline {
                 let vw = viewport.width / p.scale;
                 let vh = viewport.height / p.scale;
                 p.texture(self.preview.tex, vx, vy, vw, vh, rgb(0xFFFFFF));
-                p.rect(vx, vy, vw, vh, 0.0, alpha(rgb(0x0B0E18), 0.20));
+                p.rect(vx, vy, vw, vh, 0.0, alpha(rgb(0x08070F), 0.22));
             }
 
-            let bar_w = (p.w - 48.0).min(860.0);
-            let bar_h = 166.0;
+            let bar_w = (p.w - 36.0).min(880.0);
+            let bar_h = 186.0;
             let bar_x = (p.w - bar_w) * 0.5;
-            let bar_y = p.h - bar_h - 22.0;
+            let bar_y = p.h - bar_h - 18.0;
 
-            p.shadow(bar_x, bar_y, bar_w, bar_h, 16.0, 14.0, 0.55);
-            p.rect(bar_x, bar_y, bar_w, bar_h, 16.0, bg_dark);
-            p.outline(bar_x, bar_y, bar_w, bar_h, 16.0, 1.8, alpha(brass, 0.7));
+            p.shadow(bar_x, bar_y, bar_w, bar_h, 16.0, 16.0, 0.62);
+            p.rect(bar_x, bar_y, bar_w, bar_h, 16.0, alpha(rgb(0x0B0C16), 0.94));
+            p.outline(bar_x, bar_y, bar_w, bar_h, 16.0, 1.5, alpha(brass, 0.65));
 
             let n = rewind.len();
             let cur = scrub_cursor.min(n - 1);
@@ -181,33 +181,48 @@ impl HudTimeline {
             let span = rewind.span_seconds(fps);
             let used_mb = rewind.used_bytes() as f32 / (1024.0 * 1024.0);
 
-            p.text_mid(strings.rewind_title, bar_x + 18.0, bar_y + 22.0, 18.0, Weight::Bold, brass);
-            let stat = format!("-{ago:04.1}s / {span:.0}s  ·  {used_mb:.1} MiB");
-            p.text_right(&stat, bar_x + bar_w - 18.0, bar_y + 22.0, 17.0, Weight::Regular, text_hi);
+            // Header row: "时光回溯" + gold "PAUSED" badge | bold timestamp + buffer readout
+            let title_x = bar_x + 18.0;
+            let head_y = bar_y + 22.0;
+            p.text_mid(strings.rewind_title, title_x, head_y, 18.0, Weight::Bold, text_hi);
+            let title_w = p.measure(strings.rewind_title, 18.0, Weight::Bold);
+            let badge_x = title_x + title_w + 10.0;
+            let badge_txt = if strings.zh { "暂停" } else { "PAUSED" };
+            let badge_w = p.measure(badge_txt, 12.0, Weight::Bold) + 14.0;
+            p.rect(badge_x, head_y - 10.0, badge_w, 20.0, 10.0, alpha(brass, 0.20));
+            p.outline(badge_x, head_y - 10.0, badge_w, 20.0, 10.0, 1.1, alpha(brass, 0.85));
+            p.text_center(badge_txt, badge_x + badge_w * 0.5, head_y, 12.0, Weight::Bold, brass);
+
+            let stat = if cur + 1 == n {
+                format!("NOW  ·  {span:.0}s ({used_mb:.1} MiB)")
+            } else {
+                format!("-{ago:04.1}s  ·  {span:.0}s ({used_mb:.1} MiB)")
+            };
+            p.text_right(&stat, bar_x + bar_w - 18.0, head_y, 17.0, Weight::Bold, brass);
 
             let window_start = if n <= STRIP_SLOTS {
                 0
             } else {
                 cur.saturating_sub(STRIP_SLOTS / 2).min(n - STRIP_SLOTS)
             };
-            let gap = 10.0;
+            let gap = 9.0;
             let inner_w = bar_w - 36.0;
             let tile_w = (inner_w - gap * (STRIP_SLOTS as f32 - 1.0)) / STRIP_SLOTS as f32;
-            let tile_h = 78.0;
+            let tile_h = 74.0;
             let tile_y = bar_y + 44.0;
 
             for slot in 0..STRIP_SLOTS {
                 let idx = window_start + slot;
                 let tx = bar_x + 18.0 + slot as f32 * (tile_w + gap);
                 if idx >= n {
-                    p.rect(tx, tile_y, tile_w, tile_h, 8.0, alpha(rgb(0x181C26), 0.7));
+                    p.rect(tx, tile_y, tile_w, tile_h, 8.0, alpha(rgb(0x161A26), 0.65));
                     continue;
                 }
                 let active = idx == cur;
                 let lift = if active { -5.0 } else { 0.0 };
                 let ty = tile_y + lift;
                 if self.strip[slot].tex.id != 0 {
-                    let tint = if active { rgb(0xFFFFFF) } else { alpha(rgb(0xD5DCEB), 0.78) };
+                    let tint = if active { rgb(0xFFFFFF) } else { alpha(rgb(0xCDD6E8), 0.72) };
                     p.texture(self.strip[slot].tex, tx, ty, tile_w, tile_h, tint);
                 } else {
                     p.rect(tx, ty, tile_w, tile_h, 8.0, rgb(0x202636));
@@ -218,30 +233,45 @@ impl HudTimeline {
                     tile_w,
                     tile_h,
                     6.0,
-                    if active { 2.6 } else { 1.2 },
+                    if active { 2.6 } else { 1.1 },
                     if active { brass } else { border },
                 );
                 let t_ago = rewind.entry_seconds_ago(idx, fps);
                 let tag = if idx + 1 == n { "NOW".to_string() } else { format!("-{t_ago:.0}s") };
-                p.rect(tx + tile_w - 44.0, ty + tile_h - 20.0, 42.0, 18.0, 4.0, alpha(rgb(0x090B10), 0.78));
+                p.rect(tx + tile_w - 44.0, ty + tile_h - 19.0, 42.0, 17.0, 4.0, alpha(rgb(0x090B10), 0.80));
                 p.text_center(
                     &tag,
                     tx + tile_w - 23.0,
-                    ty + tile_h - 11.0,
-                    12.5,
+                    ty + tile_h - 10.5,
+                    12.0,
                     Weight::Bold,
                     if active { brass } else { text_hi },
                 );
             }
 
-            // Bottom timeline scrub bar
+            // Finely ticked timeline scrub ruler + glowing white playhead needle
             let track_x = bar_x + 18.0;
-            let track_y = bar_y + bar_h - 24.0;
+            let track_y = bar_y + 132.0;
             let track_w = bar_w - 36.0;
             let frac = if n <= 1 { 1.0 } else { cur as f32 / (n - 1) as f32 };
-            p.rect(track_x, track_y, track_w, 8.0, 4.0, rgb(0x232938));
-            p.rect(track_x, track_y, (track_w * frac).max(8.0), 8.0, 4.0, brass);
-            p.circle(track_x + track_w * frac, track_y + 4.0, 7.5, text_hi);
+            p.rect(track_x, track_y + 3.0, track_w, 6.0, 3.0, rgb(0x1F2434));
+            let ticks = 24usize;
+            for t in 0..=ticks {
+                let tx = track_x + track_w * (t as f32 / ticks as f32);
+                let major = t % 4 == 0;
+                let th = if major { 10.0 } else { 5.0 };
+                p.rect(tx - 0.5, track_y + 6.0 - th * 0.5, 1.0, th, 0.0, alpha(text_dim, if major { 0.45 } else { 0.22 }));
+            }
+            p.rect(track_x, track_y + 3.0, (track_w * frac).max(6.0), 6.0, 3.0, brass);
+            p.circle(track_x + track_w * frac, track_y + 6.0, 7.0, text_hi);
+
+            // Clean bottom action hint strip
+            let hint = if strings.zh {
+                "[←/→] 逐帧   [L1/R1] 快跳5秒   [A] 从此处复活   [B] 取消"
+            } else {
+                "[←/→] Step   [L1/R1] Jump 5s   [A] Continue here   [B] Cancel"
+            };
+            p.text_center(hint, bar_x + bar_w * 0.5, bar_y + bar_h - 16.0, 14.0, Weight::Regular, text_dim);
         }
 
         // 2. Highlight Replay Banner

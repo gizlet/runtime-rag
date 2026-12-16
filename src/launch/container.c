@@ -463,7 +463,10 @@ static bool reap_zombies_and_check_empty(void) {
 }
 
 static void signal_namespace_processes(pid_t child_pid, int sig) {
-    if (child_pid > 1) (void)kill(-child_pid, sig);
+    if (child_pid > 1) {
+        (void)kill(child_pid, sig);
+        (void)kill(-child_pid, sig);
+    }
     if (getpid() == 1) (void)kill(-1, sig);
 }
 
@@ -830,7 +833,14 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
     }
     if (rag_pid == 0) {
         signal_monitor_close(ctx->signals);
-        (void)setpgid(0, 0);
+        /*
+         * Keep /usr/bin/rag in the launcher's foreground process group and ignore
+         * terminal job-control stop signals: raylib's DRM backend calls tcsetattr(0)
+         * during InitWindow(), which would otherwise freeze the child with SIGTTOU
+         * on a blank screen whenever stdin is a controlling PTY (/dev/pts/0).
+         */
+        (void)signal(SIGTTOU, SIG_IGN);
+        (void)signal(SIGTTIN, SIG_IGN);
         (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (!drop_child_caps()) {
             _exit(127);
@@ -904,8 +914,6 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         fprintf(stderr, "launch: exec /usr/bin/rag: %s\n", strerror(errno));
         _exit(127);
     }
-
-    (void)setpgid(rag_pid, rag_pid);
 
     for (;;) {
         int status = 0;

@@ -26,6 +26,7 @@ pub struct HotkeyEvents {
     pub start_replay: bool,
     pub toggle_bullet: bool,
     pub cycle_display: bool,
+    pub cycle_view: i8,
     pub quick_save: bool,
     pub quick_load: bool,
     pub take_screenshot: bool,
@@ -144,8 +145,21 @@ impl RagControls {
     fn poll_hotkeys(&mut self, dt: f32) -> HotkeyEvents {
         let mut hk = HotkeyEvents::default();
 
-        // L2 toggles the native rayui overlay menu (Fn stays reserved for Gizlet OS system menu).
-        hk.toggle_overlay = self.pressed(GButton::L2);
+        // Select+L2 instantly opens the Visual Rewind Timeline; plain L2 toggles the native rayui menu
+        // (Fn stays reserved for Gizlet OS system menu).
+        if self.down(GButton::Select) && self.pressed(GButton::L2) {
+            hk.open_rewind = true;
+        } else {
+            hk.toggle_overlay = self.pressed(GButton::L2);
+        }
+        // Select+R1 quick-switches display mode (like Pocket Museum's MODE hotkey) on all cores;
+        // Select+L1 cycles HD-2D 3D camera view presets on all cores (including GBA).
+        if self.down(GButton::Select) && self.pressed(GButton::R1) {
+            hk.cycle_display = true;
+        }
+        if self.down(GButton::Select) && self.pressed(GButton::L1) {
+            hk.cycle_view = 1;
+        }
         hk.r2_held = self.down(GButton::R2);
         hk.r2_pressed = self.pressed(GButton::R2);
 
@@ -186,6 +200,9 @@ impl RagControls {
                 }
                 if ffi::IsKeyPressed(ffi::KeyboardKey::KEY_F8 as i32) {
                     hk.cycle_display = true;
+                }
+                if ffi::IsKeyPressed(ffi::KeyboardKey::KEY_F9 as i32) {
+                    hk.cycle_view = 1;
                 }
                 if ffi::IsKeyPressed(ffi::KeyboardKey::KEY_F12 as i32) {
                     hk.take_screenshot = true;

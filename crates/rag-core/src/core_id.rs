@@ -63,8 +63,18 @@ impl CoreId {
     }
 
     /// Whether 1-frame Run-Ahead is enabled by default for this core.
+    /// Disabled by default on ARM64 Linux handhelds (RK3326 Cortex-A35) to keep
+    /// full 60 FPS headroom; users can still toggle it on per game in the overlay.
     pub fn default_run_ahead(self) -> bool {
-        matches!(self, CoreId::Nestopia | CoreId::Gambatte)
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            let _ = self;
+            false
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+        {
+            matches!(self, CoreId::Nestopia | CoreId::Gambatte)
+        }
     }
 
     /// Parse `--core` CLI value (supports aliases from `runtime-retroarch` and short system names).

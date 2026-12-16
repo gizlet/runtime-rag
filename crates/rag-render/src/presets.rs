@@ -1,6 +1,6 @@
 //! Color palettes and per-system display presets for `rag-render`.
 
-use rag_core::{DisplayModeId, GbPaletteId};
+use rag_core::{DisplayModeId, GbPaletteId, Hd2dViewPreset};
 
 /// Four-shade Game Boy palette in linear-ish sRGB `[0.0..1.0]` ordered darkest -> lightest.
 #[derive(Clone, Copy, Debug)]
@@ -63,7 +63,23 @@ pub fn mode_short_label(mode: DisplayModeId, zh: bool) -> &'static str {
         (DisplayModeId::GbaLcd, false) => "GBA LCD",
         (DisplayModeId::Hd2dStatic, true) => "HD-2D 静态剧场",
         (DisplayModeId::Hd2dStatic, false) => "HD-2D Static",
-        (DisplayModeId::Hd2dDynamic, true) => "HD-2D 动态视差",
+        (DisplayModeId::Hd2dDynamic, true) => "HD-2D 动态剧场",
         (DisplayModeId::Hd2dDynamic, false) => "HD-2D Dynamic",
+    }
+}
+
+/// Human-readable short HD-2D 3D camera angle preset label.
+pub fn view_preset_label(view: Hd2dViewPreset, zh: bool) -> &'static str {
+    match (view, zh) {
+        (Hd2dViewPreset::Auto, true) => "正面剧场",
+        (Hd2dViewPreset::Auto, false) => "Front Theater",
+        (Hd2dViewPreset::DioramaTop, true) => "微缩俯视",
+        (Hd2dViewPreset::DioramaTop, false) => "Diorama Top",
+        (Hd2dViewPreset::Left3d, true) => "左侧立体",
+        (Hd2dViewPreset::Left3d, false) => "Left 3D",
+        (Hd2dViewPreset::Right3d, true) => "右侧立体",
+        (Hd2dViewPreset::Right3d, false) => "Right 3D",
+        (Hd2dViewPreset::WideStage, true) => "广角影盒",
+        (Hd2dViewPreset::WideStage, false) => "Wide Shadow-Box",
     }
 }

@@ -1,6 +1,7 @@
 import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 
 const sdk = process.env.GIZLET_INPUT_SDK;
@@ -79,13 +80,20 @@ const server = createServer(async (req, res) => {
 });
 
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const chromeLog = join(templateDir, "chromium.log");
 const browser = await chromium.launch({
   args: [
     "--use-gl=angle",
     "--use-angle=swiftshader",
     "--enable-unsafe-swiftshader",
     "--disable-dev-shm-usage",
+    "--enable-logging",
+    "--v=0",
   ],
+  env: {
+    ...process.env,
+    CHROME_LOG_FILE: chromeLog,
+  },
 });
 
 try {
@@ -99,6 +107,11 @@ try {
   page.on("crash", () => {
     console.error("[playtest] Renderer crashed! Recent browser console:");
     for (const line of recentLogs) console.error(`  ${line}`);
+    try {
+      const logTxt = readFileSync(chromeLog, "utf8");
+      const tail = logTxt.trim().split("\n").slice(-50).join("\n");
+      if (tail) console.error(`[playtest] Chromium log tail:\n${tail}`);
+    } catch {}
   });
   page.on("pageerror", (e) => {
     console.error(`[playtest] pageerror: ${e.stack || e.message}`);

@@ -154,11 +154,46 @@ impl R2Action {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hd2dViewPreset {
+    /// Full-bleed Pocket-Museum style theater (0° base angle, overscanned parallax, soft shadows,
+    /// free Right-Stick 3D orbit).
+    #[default]
+    Auto,
+    /// Octopath / tilt-shift tabletop diorama top-down angle.
+    DioramaTop,
+    /// Left-angle 3D shadow-box perspective revealing physical layer Z separation.
+    Left3d,
+    /// Right-angle 3D shadow-box perspective.
+    Right3d,
+    /// Pulled-back miniature floating 3D shadow-box stage inside a recessed dark theater frame.
+    WideStage,
+}
+
+impl Hd2dViewPreset {
+    pub const ALL: [Hd2dViewPreset; 5] = [
+        Hd2dViewPreset::Auto,
+        Hd2dViewPreset::DioramaTop,
+        Hd2dViewPreset::Left3d,
+        Hd2dViewPreset::Right3d,
+        Hd2dViewPreset::WideStage,
+    ];
+
+    pub fn cycle(self, dir: i8) -> Self {
+        let i = Self::ALL.iter().position(|&v| v == self).unwrap_or(0);
+        let n = Self::ALL.len();
+        let next = if dir < 0 { (i + n - 1) % n } else { (i + 1) % n };
+        Self::ALL[next]
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RagConfig {
     pub display_mode: DisplayModeId,
     pub hd2d_depth: f32,
+    pub hd2d_view: Hd2dViewPreset,
     pub gb_palette: GbPaletteId,
     pub nes_palette: NesPaletteId,
     pub bullet_speed: f32,
@@ -176,6 +211,7 @@ impl Default for RagConfig {
         Self {
             display_mode: DisplayModeId::Hd2dDynamic,
             hd2d_depth: 1.0,
+            hd2d_view: Hd2dViewPreset::Auto,
             gb_palette: GbPaletteId::DmgGreen,
             nes_palette: NesPaletteId::Canonical,
             bullet_speed: 0.35,

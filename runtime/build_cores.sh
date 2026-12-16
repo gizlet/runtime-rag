@@ -125,7 +125,8 @@ chroot "$sysroot" /usr/bin/env -i \
 
         # 1. Nestopia (NES/FC)
         make -C /tmp/core-src/nestopia/libretro -j"$jobs" platform=unix \
-            GIT_VERSION=" rag" CPPFLAGS="-I/in/include"
+            GIT_VERSION=" rag" CPPFLAGS="-I/in/include" \
+            GCC_FLAGS="-O3 -fomit-frame-pointer"
         strip --strip-unneeded /tmp/core-src/nestopia/libretro/nestopia_libretro.so
         install -m 0755 /tmp/core-src/nestopia/libretro/nestopia_libretro.so \
             "$stage/usr/lib/aarch64-linux-gnu/libretro/nestopia_libretro.so"

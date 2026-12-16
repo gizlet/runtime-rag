@@ -31,7 +31,7 @@ impl StereoResampler {
     }
 
     pub fn set_in_rate(&mut self, in_rate: f64) {
-        if in_rate >= 8000.0 && (self.in_rate - in_rate).abs() > 1.0 {
+        if in_rate >= 8000.0 && (self.in_rate - in_rate).abs() > 0.05 {
             self.in_rate = in_rate;
         }
     }

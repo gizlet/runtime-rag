@@ -61,8 +61,8 @@ if(NESTOPIA_SRC_DIR AND EXISTS "${NESTOPIA_SRC_DIR}/libretro/libretro.cpp")
     endif()
     if(NOT MSVC)
         target_compile_options(nestopia_libretro PRIVATE
-            $<$<COMPILE_LANGUAGE:C>:-O2 -std=gnu99>
-            $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++98 -fno-rtti>
+            $<$<COMPILE_LANGUAGE:C>:-O3 -std=gnu99>
+            $<$<COMPILE_LANGUAGE:CXX>:-O3 -std=c++98 -fno-rtti>
         )
         if(EMSCRIPTEN)
             target_compile_options(nestopia_libretro PRIVATE
@@ -165,8 +165,8 @@ if(GAMBATTE_SRC_DIR AND EXISTS "${GAMBATTE_SRC_DIR}/libgambatte/libretro/libretr
     endif()
     if(NOT MSVC)
         target_compile_options(gambatte_libretro PRIVATE
-            $<$<COMPILE_LANGUAGE:C>:-O2>
-            $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++98 -fno-rtti>
+            $<$<COMPILE_LANGUAGE:C>:-O3>
+            $<$<COMPILE_LANGUAGE:CXX>:-O3 -std=c++98 -fno-rtti>
         )
         if(EMSCRIPTEN)
             target_compile_options(gambatte_libretro PRIVATE

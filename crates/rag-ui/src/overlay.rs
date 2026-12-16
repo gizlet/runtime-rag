@@ -6,7 +6,7 @@
 
 use crate::i18n::UiStrings;
 use rag_core::{CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action, SlotInfo};
-use rag_render::mode_short_label;
+use rag_render::{mode_short_label, view_preset_label};
 use rayui::element::{Align, ButtonStyle, Element, Size, Trailing};
 use rayui::geom::{Insets, Rect};
 use rayui::images::ImageSource;
@@ -30,6 +30,7 @@ pub enum OverlayMsg {
     LoadSlot(usize),
     CycleDisplayMode(i8),
     AdjustDepth(i8),
+    CycleViewPreset(i8),
     CyclePalette(i8),
     ToggleGhosting,
     CycleBulletSpeed(i8),
@@ -129,6 +130,7 @@ impl OverlayView {
         // Display & HD-2D section
         let mode_label = mode_short_label(cfg.display_mode, s.zh);
         let depth_label = format!("{:.1}×", cfg.hd2d_depth);
+        let view_label = view_preset_label(cfg.hd2d_view, s.zh);
         let pal_label = match core {
             CoreId::Nestopia => nes_pal_label(cfg.nes_palette, s.zh),
             CoreId::Gambatte => gb_pal_label(cfg.gb_palette, s.zh),
@@ -149,6 +151,11 @@ impl OverlayView {
                 .trailing(Trailing::Choice(depth_label))
                 .on_press(OverlayMsg::AdjustDepth(1))
                 .on_adjust(OverlayMsg::AdjustDepth),
+            list_row(s.hd2d_view)
+                .key("rag-hd2d-view")
+                .trailing(Trailing::Choice(view_label.to_string()))
+                .on_press(OverlayMsg::CycleViewPreset(1))
+                .on_adjust(OverlayMsg::CycleViewPreset),
         ];
 
         if core != CoreId::Mgba {
@@ -457,6 +464,12 @@ pub fn apply_overlay_msg(
             session.config.hd2d_depth = (session.config.hd2d_depth + dir as f32 * 0.2).clamp(0.0, 1.6);
             let _ = session.store.save_config(&session.config);
             None
+        }
+        OverlayMsg::CycleViewPreset(dir) => {
+            session.config.hd2d_view = session.config.hd2d_view.cycle(dir);
+            let _ = session.store.save_config(&session.config);
+            let label = view_preset_label(session.config.hd2d_view, s.zh);
+            Some(if s.zh { format!("视角：{label}") } else { format!("View: {label}") })
         }
         OverlayMsg::CyclePalette(_dir) => {
             match session.core_id {

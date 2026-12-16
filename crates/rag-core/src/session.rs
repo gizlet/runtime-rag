@@ -146,6 +146,10 @@ pub struct EmulatorSession {
     pub session_start_unix: u64,
     /// Active speed multiplier (`0.25..=4.0`). `1.0` = normal, `< 1.0` = Bullet Time, `> 1.0` = Fast Forward.
     pub active_speed: f32,
+    audio_rate_nudge: f64,
+    /// True only when the latest emulated frame skipped 2D `video_cb` conversion in HD-2D mode
+    /// and therefore needs on-demand layer compositing before 2D consumers read `self.video`.
+    video_skipped_in_hd2d: bool,
     pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
@@ -311,6 +315,8 @@ impl EmulatorSession {
             frame_count: 0,
             session_start_unix: now_unix(),
             active_speed: 1.0,
+            audio_rate_nudge: 1.0,
+            video_skipped_in_hd2d: false,
             pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
@@ -345,9 +351,23 @@ impl EmulatorSession {
     }
 
     pub fn set_display_mode(&mut self, mode: crate::saves::DisplayModeId) {
+        if !mode.is_hd2d() {
+            self.ensure_video_synced();
+        }
         self.config.display_mode = mode;
         self.core.set_layers_enabled(mode.is_hd2d());
         let _ = self.store.save_config(&self.config);
+    }
+
+    /// Ensure `self.video` reflects the latest emulated frame even when HD-2D skipped per-frame
+    /// 2D conversion (used by screenshots, save thumbnails, rewind/replay guards, and L1 switches).
+    pub fn ensure_video_synced(&mut self) {
+        if self.video_skipped_in_hd2d
+            && !self.layers.fallback_2d
+            && composite_layers_into_video(&self.layers, &mut self.video)
+        {
+            self.video_skipped_in_hd2d = false;
+        }
     }
 
     pub fn is_dmg_gb(&self) -> bool {
@@ -361,9 +381,30 @@ impl EmulatorSession {
         }
     }
 
+    /// Adjust core audio resampling ratio gently (`0.975..=1.025`) for Dynamic Rate Control,
+    /// keeping 48 kHz output permanently synchronized to a 60.00 Hz VSync display without clicks.
+    pub fn set_audio_rate_nudge(&mut self, factor: f64) {
+        if factor.is_finite() {
+            self.audio_rate_nudge = factor.clamp(0.975, 1.025);
+        }
+    }
+
     /// Step the emulator for one host render tick covering `dt_secs` elapsed seconds.
     /// Produces updated `self.video`, `self.layers`, and 48 kHz stereo PCM in `self.audio_out`.
     pub fn step_display_tick(&mut self, dt_secs: f64, joypad_bits: u16, speed: f32) {
+        self.step_display_tick_ex(dt_secs, joypad_bits, speed, false);
+    }
+
+    /// Like `step_display_tick`, with optional 1:1 VSync frame lock (`lock_one_step = true`)
+    /// when running at 1.0× speed on a matching ~60 Hz hardware display so animation has zero
+    /// 0-frame/2-frame pacing judder.
+    pub fn step_display_tick_ex(
+        &mut self,
+        dt_secs: f64,
+        joypad_bits: u16,
+        speed: f32,
+        lock_one_step: bool,
+    ) {
         self.audio_out.clear();
         self.active_speed = speed.clamp(0.25, 4.0);
         self.core.set_layers_enabled(self.config.display_mode.is_hd2d());
@@ -377,21 +418,34 @@ impl EmulatorSession {
             PlayMode::Live => {}
         }
 
-        // Schedule emulated frames from wall elapsed time × core FPS × speed multiplier,
-        // independently of display refresh rate (60/120/144 Hz) and PAL/NTSC timing.
-        let steps = self
-            .pacer
-            .advance(dt_secs, f64::from(self.fps()), f64::from(self.active_speed));
+        let core_fps = f64::from(self.fps());
+        let steps = schedule_live_steps(
+            &mut self.pacer,
+            dt_secs,
+            core_fps,
+            f64::from(self.active_speed),
+            lock_one_step,
+        );
 
         if steps > 0 {
             self.core.clear_audio();
+            let mut last_skipped_2d = false;
             for s in 0..steps {
                 let is_last = s + 1 == steps;
                 let will_capture = self.config.rewind_enabled && self.rewind.will_capture_next();
                 let suppress_video = !is_last && !will_capture;
                 let allow_run_ahead = steps == 1 && is_last;
+                let skip_2d = self.config.display_mode.is_hd2d()
+                    && !will_capture
+                    && self.video.width > 0;
+                if is_last {
+                    last_skipped_2d = skip_2d;
+                }
+                self.core.set_skip_2d_when_layers(skip_2d);
                 self.step_live_frame(joypad_bits, suppress_video, allow_run_ahead);
             }
+            self.core.set_skip_2d_when_layers(false);
+            self.video_skipped_in_hd2d = last_skipped_2d;
             self.collect_av(self.active_speed);
         }
 
@@ -438,8 +492,8 @@ impl EmulatorSession {
 
         // Capture visual rewind snapshot every 0.5s (30 frames).
         if self.config.rewind_enabled && self.rewind.should_capture(self.frame_count) {
-            if !suppress_video {
-                self.core.copy_video_frame(&mut self.video);
+            if !suppress_video && self.core.copy_video_frame(&mut self.video) {
+                self.video_skipped_in_hd2d = false;
             }
             if let Some(raw_state) = self.core.serialize() {
                 self.rewind.push_snapshot(
@@ -489,10 +543,15 @@ impl EmulatorSession {
     fn collect_av(&mut self, speed: f32) {
         let in_rate = self.core.av_info.timing.sample_rate;
         if in_rate >= 8000.0 {
-            self.resampler.set_in_rate(in_rate);
+            self.resampler.set_in_rate(in_rate * self.audio_rate_nudge);
         }
-        self.core.copy_video_frame(&mut self.video);
+        if self.core.copy_video_frame(&mut self.video) {
+            self.video_skipped_in_hd2d = false;
+        }
         self.core.copy_layer_frame(&mut self.layers);
+        if self.layers.fallback_2d {
+            self.video_skipped_in_hd2d = false;
+        }
 
         self.raw_audio_scratch.clear();
         self.core.take_audio(&mut self.raw_audio_scratch);
@@ -521,6 +580,7 @@ impl EmulatorSession {
             self.video.width = guard.video_width;
             self.video.height = guard.video_height;
             self.video.frame_seq = self.video.frame_seq.wrapping_add(1);
+            self.video_skipped_in_hd2d = false;
         }
     }
 
@@ -529,6 +589,7 @@ impl EmulatorSession {
         if self.rewind.is_empty() {
             return false;
         }
+        self.ensure_video_synced();
         self.scrub_guard = LiveSnapshotGuard::capture(
             self.core.serialize(),
             self.core.read_sram(),
@@ -578,6 +639,7 @@ impl EmulatorSession {
         let Some((mut pb, skip_inside)) = self.replay_rec.build_playback(window_frames, speed) else {
             return false;
         };
+        self.ensure_video_synced();
         let live_guard = LiveSnapshotGuard::capture(
             self.core.serialize(),
             self.core.read_sram(),
@@ -626,6 +688,7 @@ impl EmulatorSession {
     }
 
     pub fn save_slot(&mut self, slot: usize) -> Result<(), String> {
+        self.ensure_video_synced();
         let state = self
             .core
             .serialize()
@@ -741,7 +804,8 @@ impl EmulatorSession {
         }
     }
 
-    pub fn export_screenshot(&self) -> Result<PathBuf, String> {
+    pub fn export_screenshot(&mut self) -> Result<PathBuf, String> {
+        self.ensure_video_synced();
         let path = self.store.next_screenshot_path();
         write_png_rgba(&path, self.video.width, self.video.height, &self.video.rgba)?;
         Ok(path)
@@ -805,6 +869,93 @@ impl SaveStore {
     }
 }
 
+/// Schedule emulated frames for one host display tick.
+/// When `lock_one_step` is true at 1.0× speed on a matching ~60 Hz display, apply a lossless
+/// ±0.25-frame hysteresis deadband around 1.0 (`[0.75, 1.75)`) while ALWAYS preserving fractional
+/// timing error in `pacer.accum`. On-time 60 Hz refreshes with minor jitter lock cleanly to 1 step
+/// with zero 0/2-frame scroll judder, while any sustained overload (even mild 18 ms ticks) builds
+/// debt and emits catch-up steps without losing emulation time or starving audio.
+fn schedule_live_steps(
+    pacer: &mut FramePacer,
+    dt_secs: f64,
+    core_fps: f64,
+    speed: f64,
+    lock_one_step: bool,
+) -> u32 {
+    if lock_one_step && (speed - 1.0).abs() < 0.02 {
+        let dt = dt_secs.clamp(0.0, 0.1);
+        let rate = core_fps.max(1.0) * speed.clamp(0.1, 8.0);
+        pacer.accum = (pacer.accum + dt * rate).min(4.0);
+        if pacer.accum >= 0.75 && pacer.accum < 1.75 {
+            pacer.accum -= 1.0;
+            1
+        } else if pacer.accum >= 1.75 {
+            let steps = (pacer.accum + 0.25).floor().min(4.0) as u32;
+            pacer.accum -= f64::from(steps);
+            steps
+        } else {
+            0
+        }
+    } else {
+        pacer.advance(dt_secs, core_fps, speed)
+    }
+}
+
+fn composite_layers_into_video(layers: &LayerFrame, video: &mut VideoFrame) -> bool {
+    let Some(base) = layers.slices.first() else {
+        return false;
+    };
+    let w = layers.slices.iter().map(|s| s.width as usize).max().unwrap_or(0);
+    let h = layers.slices.iter().map(|s| s.height as usize).max().unwrap_or(0);
+    let byte_len = w.saturating_mul(h).saturating_mul(4);
+    if byte_len == 0 {
+        return false;
+    }
+    video.width = w as u32;
+    video.height = h as u32;
+    video.rgba.clear();
+    if base.width == 1 && base.height == 1 && base.rgba.len() >= 4 {
+        let px = [base.rgba[0], base.rgba[1], base.rgba[2], 255];
+        video.rgba.reserve(byte_len);
+        for _ in 0..(w * h) {
+            video.rgba.extend_from_slice(&px);
+        }
+    } else if base.width as usize == w && base.height as usize == h && base.rgba.len() >= byte_len {
+        video.rgba.extend_from_slice(&base.rgba[..byte_len]);
+        for px in video.rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else {
+        return false;
+    }
+    for slice in layers.slices.iter().skip(1) {
+        if slice.width as usize != w || slice.height as usize != h || slice.rgba.len() < byte_len {
+            continue;
+        }
+        for (dst, src) in video.rgba.chunks_exact_mut(4).zip(slice.rgba[..byte_len].chunks_exact(4))
+        {
+            let a = src[3] as u16;
+            if a == 0 {
+                continue;
+            }
+            if a == 255 {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 255;
+            } else {
+                let inv = 255 - a;
+                dst[0] = ((src[0] as u16 * a + dst[0] as u16 * inv + 127) / 255) as u8;
+                dst[1] = ((src[1] as u16 * a + dst[1] as u16 * inv + 127) / 255) as u8;
+                dst[2] = ((src[2] as u16 * a + dst[2] as u16 * inv + 127) / 255) as u8;
+                dst[3] = 255;
+            }
+        }
+    }
+    video.frame_seq = video.frame_seq.wrapping_add(1);
+    true
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -817,6 +968,95 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_layers_into_video_blends_slices_back_to_front() {
+        let layers = LayerFrame {
+            slices: vec![
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::BgFar,
+                    width: 2,
+                    height: 1,
+                    depth_hint: -0.6,
+                    cast_shadow: false,
+                    rgba: vec![10, 20, 30, 255, 100, 100, 100, 255],
+                },
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::SprFront,
+                    width: 2,
+                    height: 1,
+                    depth_hint: 0.5,
+                    cast_shadow: true,
+                    rgba: vec![0, 0, 0, 0, 200, 50, 0, 255],
+                },
+            ],
+            fallback_2d: false,
+            frame_seq: 42,
+        };
+        let mut video = VideoFrame::default();
+        assert!(composite_layers_into_video(&layers, &mut video));
+        assert_eq!((video.width, video.height), (2, 1));
+        assert_eq!(video.rgba, vec![10, 20, 30, 255, 200, 50, 0, 255]);
+        assert_eq!(video.frame_seq, 1);
+
+        // Also verify 1x1 uniform BgFar fast-path expands cleanly onto full playfield resolution.
+        let uniform_layers = LayerFrame {
+            slices: vec![
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::BgFar,
+                    width: 1,
+                    height: 1,
+                    depth_hint: -0.6,
+                    cast_shadow: false,
+                    rgba: vec![92, 148, 252, 255],
+                },
+                crate::libretro::LayerSlice {
+                    kind: crate::libretro::LayerKind::SprFront,
+                    width: 2,
+                    height: 1,
+                    depth_hint: 0.5,
+                    cast_shadow: true,
+                    rgba: vec![0, 0, 0, 0, 200, 50, 0, 255],
+                },
+            ],
+            fallback_2d: false,
+            frame_seq: 43,
+        };
+        assert!(composite_layers_into_video(&uniform_layers, &mut video));
+        assert_eq!((video.width, video.height), (2, 1));
+        assert_eq!(video.rgba, vec![92, 148, 252, 255, 200, 50, 0, 255]);
+    }
+
+    #[test]
+    fn vsync_lock_catches_up_when_render_tick_misses_deadline() {
+        let mut pacer = FramePacer::new();
+        // Jittery 60 Hz refreshes around 16.67 ms lock cleanly to 1 step with zero 0/2-step judder.
+        for i in 0..20 {
+            let dt = if i % 2 == 0 { 0.0162 } else { 0.0171 };
+            assert_eq!(schedule_live_steps(&mut pacer, dt, 60.0, 1.0, true), 1);
+        }
+        // Mild sustained overload (18 ms ticks = 55.6 Hz, inside ±10%) must preserve all timing
+        // debt and emulate ~1,082 frames across 1,000 ticks at 60.1 Hz.
+        let mut pacer_18ms = FramePacer::new();
+        let mut total_18ms = 0u32;
+        for _ in 0..1000 {
+            total_18ms += schedule_live_steps(&mut pacer_18ms, 0.018, 60.1, 1.0, true);
+        }
+        assert!(
+            (1080..=1084).contains(&total_18ms),
+            "sustained 18 ms ticks must emulate ~1082 frames/18s at 60.1 Hz, got {total_18ms}"
+        );
+        // Heavier sustained overload (20 ms ticks = 50 Hz) must emulate ~60 frames across 1.0 s.
+        let mut pacer_20ms = FramePacer::new();
+        let mut total_20ms = 0u32;
+        for _ in 0..50 {
+            total_20ms += schedule_live_steps(&mut pacer_20ms, 0.020, 60.1, 1.0, true);
+        }
+        assert!(
+            (59..=61).contains(&total_20ms),
+            "sustained 20 ms ticks must maintain ~60 emulated frames/sec, got {total_20ms}"
+        );
+    }
 
     #[test]
     fn frame_pacer_matches_core_fps_across_display_rates() {

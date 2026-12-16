@@ -36,8 +36,8 @@ raylib_sys_dir=$("$python" -c 'import json, os, sys; print(os.path.dirname(next(
 mkdir -p dist/web-templates dist/web-releases
 
 # 2. Build 3 single-core WASM templates: rag-nes-web, rag-gb-web, rag-gba-web.
-for spec in "nes:core-nestopia:1" "gb:core-gambatte:1" "gba:core-mgba:0"; do
-    IFS=: read -r slug feat needs_cxx <<EOF
+for spec in "nes:core-nestopia" "gb:core-gambatte" "gba:core-mgba"; do
+    IFS=: read -r slug feat <<EOF
 $spec
 EOF
     echo "=== Building WASM template: rag-$slug-web ($feat) ==="
@@ -45,20 +45,16 @@ EOF
     rm -rf "$out"
     mkdir -p "$out/licenses"
 
-    cxx_args=()
-    if [ "$needs_cxx" = "1" ]; then
-        cxx_args=(-C linker=em++)
-    fi
-
+    # Link all WASM templates through em++ so Rust's Wasm-EH runtime ABI is consistent across cores.
     RAG_STATIC_CORE_DIR="$wasm_cores" \
     cargo rustc --release --locked --target "$target" --bin rag --features "$feat" -- \
+        -C linker=em++ \
         -C link-arg=--js-library -C "link-arg=$project/web/rag_web.js" \
         -C link-arg=--js-library -C "link-arg=$device_input/web/src/emscripten.js" \
-        -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sINITIAL_MEMORY=67108864 -C link-arg=-sSTACK_SIZE=4194304 \
+        -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sINITIAL_MEMORY=134217728 -C link-arg=-sSTACK_SIZE=4194304 \
         -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
         -C "link-arg=-sEXPORTED_FUNCTIONS=_main,_rag_web_checkpoint" \
-        -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,addRunDependency,removeRunDependency" \
-        "${cxx_args[@]}"
+        -C "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,addRunDependency,removeRunDependency"
 
     cp "target/$target/release/rag.js" "target/$target/release/rag.wasm" "$out/"
     cp web/handheld.css web/handheld.js web/player.js "$out/"
@@ -114,7 +110,6 @@ smoke_roms="$project/build/wasm-smoke-roms"
 rm -rf "$smoke_roms"
 "$python" tests/make_roms.py "$smoke_roms"
 
-playtest_failed=0
 for pair in "nes:test.nes" "gb:test.gb" "gba:test.gba"; do
     slug=${pair%%:*}
     rom=${pair#*:}
@@ -123,11 +118,8 @@ for pair in "nes:test.nes" "gb:test.gb" "gba:test.gba"; do
     ./scripts/pack-web-rom.sh "dist/web-releases/rag-$slug-web-$version.tar.gz" "$smoke_roms/$rom" "$packed" --title "RAG Smoke $slug"
     if ! GIZLET_INPUT_SDK="$device_input/web/src" RAG_WEB_DIR="$packed" node web/playtest.mjs; then
         echo "Playwright verification FAILED for rag-$slug-web" >&2
-        playtest_failed=1
+        exit 1
     fi
 done
-if [ "$playtest_failed" -ne 0 ]; then
-    exit 1
-fi
 
 ls -lh dist/web-releases/
