@@ -30,12 +30,8 @@ pub enum DisplayModeId {
 }
 
 impl DisplayModeId {
-    pub fn default_for(core: CoreId) -> Self {
-        match core {
-            CoreId::Nestopia => DisplayModeId::Hd2dDynamic,
-            CoreId::Gambatte => DisplayModeId::GbMicroRelief,
-            CoreId::Mgba => DisplayModeId::Hd2dDynamic,
-        }
+    pub fn default_for(_core: CoreId) -> Self {
+        DisplayModeId::Hd2dDynamic
     }
 
     pub fn is_hd2d(self) -> bool {
@@ -72,11 +68,11 @@ impl DisplayModeId {
                 DisplayModeId::SharpPixel,
             ],
             CoreId::Gambatte => &[
+                DisplayModeId::Hd2dDynamic,
+                DisplayModeId::Hd2dStatic,
                 DisplayModeId::GbMicroRelief,
                 DisplayModeId::RetroGreenLcd,
                 DisplayModeId::PocketAmberLcd,
-                DisplayModeId::Hd2dDynamic,
-                DisplayModeId::Hd2dStatic,
                 DisplayModeId::SharpPixel,
             ],
             CoreId::Mgba => &[
@@ -221,7 +217,7 @@ impl Default for RagConfig {
     fn default() -> Self {
         Self {
             display_mode: DisplayModeId::Hd2dDynamic,
-            hd2d_depth: 1.0,
+            hd2d_depth: 1.6,
             hd2d_view: Hd2dViewPreset::Auto,
             gb_palette: GbPaletteId::DmgGreen,
             nes_palette: NesPaletteId::Canonical,
@@ -462,4 +458,19 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, data).map_err(|e| format!("failed writing {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("failed renaming {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_use_vivid_hd2d_across_all_cores() {
+        for core in [CoreId::Nestopia, CoreId::Gambatte, CoreId::Mgba] {
+            let cfg = RagConfig::default_for(core);
+            assert_eq!(cfg.display_mode, DisplayModeId::Hd2dDynamic);
+            assert!((cfg.hd2d_depth - 1.6).abs() < 1e-6);
+            assert_eq!(DisplayModeId::modes_for(core)[0], DisplayModeId::Hd2dDynamic);
+        }
+    }
 }

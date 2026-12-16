@@ -368,17 +368,24 @@ void main() {
         return;
     }
 
-    // Pass 0: Far Background + Creamy Gaussian DOF + Aerial Perspective Haze + Studio Spotlight
+    // Pass 0: Far Background + 9-Tap Creamy Gaussian Bokeh DOF + Aerial Perspective Haze + Studio Spotlight
     if (uPassMode < 0.5) {
         vec2 cuv = clamp(uv, vec2(0.002), vec2(0.998));
         vec3 col;
         if (uBlur > 0.05) {
             vec2 d = px * uBlur;
-            col = TEX(texture0, cuv).rgb * 0.24
-                + (TEX(texture0, clamp(cuv + vec2( d.x,  d.y), vec2(0.002), vec2(0.998))).rgb
-                 + TEX(texture0, clamp(cuv + vec2(-d.x,  d.y), vec2(0.002), vec2(0.998))).rgb
-                 + TEX(texture0, clamp(cuv + vec2( d.x, -d.y), vec2(0.002), vec2(0.998))).rgb
-                 + TEX(texture0, clamp(cuv + vec2(-d.x, -d.y), vec2(0.002), vec2(0.998))).rgb) * 0.19;
+            vec2 d_in = d * 0.55;
+            vec2 lo = vec2(0.002);
+            vec2 hi = vec2(0.998);
+            col = TEX(texture0, cuv).rgb * 0.20
+                + (TEX(texture0, clamp(cuv + vec2( d_in.x, 0.0), lo, hi)).rgb
+                 + TEX(texture0, clamp(cuv - vec2( d_in.x, 0.0), lo, hi)).rgb
+                 + TEX(texture0, clamp(cuv + vec2(0.0,  d_in.y), lo, hi)).rgb
+                 + TEX(texture0, clamp(cuv - vec2(0.0,  d_in.y), lo, hi)).rgb) * 0.11
+                + (TEX(texture0, clamp(cuv + vec2( d.x,  d.y), lo, hi)).rgb
+                 + TEX(texture0, clamp(cuv + vec2(-d.x,  d.y), lo, hi)).rgb
+                 + TEX(texture0, clamp(cuv + vec2( d.x, -d.y), lo, hi)).rgb
+                 + TEX(texture0, clamp(cuv + vec2(-d.x, -d.y), lo, hi)).rgb) * 0.09;
         } else {
             col = TEX(texture0, cuv).rgb;
         }
@@ -388,9 +395,10 @@ void main() {
             col = gbaCorrect(col);
         }
         if (uBlur > 0.05) {
-            // Subtle atmospheric desaturation + Pocket-Museum cool aerial perspective haze
+            // Smooth depth-proportional atmospheric desaturation + cool aerial perspective haze
+            float blurT = clamp(uBlur / 2.65, 0.0, 1.0);
             float luma = dot(col, vec3(0.299, 0.587, 0.114));
-            col = mix(vec3(luma), col, 0.86);
+            col = mix(vec3(luma), col, mix(1.0, 0.72, blurT));
             vec3 haze = (uColorMode > 1.5) ? uPal3.rgb : vec3(0.73, 0.84, 1.0);
             col = mix(col, haze, uShadowAlpha);
         }
@@ -411,17 +419,22 @@ void main() {
     vec4 texel;
     if (uColorMode > 0.5 && uColorMode < 1.5) {
         if (uPassMode < 2.5 && uBlur > 0.05) {
-            // Subtle alpha-weighted soft focus for distant GBA midground behind foreground stage (fringe-free!)
-            vec2 d = px * uBlur;
+            // Alpha-weighted optical soft focus for distant GBA midground behind foreground stage:
+            // GBA midground uses point sampling (fringe-free BLDALPHA), so always step >= 1.0
+            // source texel and modulate blend strength smoothly by `uBlur` in [0, 1].
+            float t = clamp(uBlur, 0.0, 1.0);
+            vec2 d = px * mix(1.0, 1.5, t);
             vec4 c0 = TEX(texture0, uv);
             vec4 c1 = TEX(texture0, clamp(uv + vec2( d.x, 0.0), vec2(0.0), vec2(1.0)));
             vec4 c2 = TEX(texture0, clamp(uv - vec2( d.x, 0.0), vec2(0.0), vec2(1.0)));
             vec4 c3 = TEX(texture0, clamp(uv + vec2( 0.0, d.y), vec2(0.0), vec2(1.0)));
             vec4 c4 = TEX(texture0, clamp(uv - vec2( 0.0, d.y), vec2(0.0), vec2(1.0)));
-            float wa = c0.a * 0.44 + (c1.a + c2.a + c3.a + c4.a) * 0.14;
+            float wc = mix(1.0, 0.36, t);
+            float wn = (1.0 - wc) * 0.25;
+            float wa = c0.a * wc + (c1.a + c2.a + c3.a + c4.a) * wn;
             if (wa < 0.04) discard;
-            vec3 wsum = c0.rgb * (c0.a * 0.44)
-                      + (c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a + c4.rgb * c4.a) * 0.14;
+            vec3 wsum = c0.rgb * (c0.a * wc)
+                      + (c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a + c4.rgb * c4.a) * wn;
             texel = vec4(gbaCorrect(wsum / wa), wa);
         } else {
             texel = TEX(texture0, uv);

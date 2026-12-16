@@ -159,12 +159,14 @@ impl RagControls {
             hk.r2_held = self.down(GButton::R2);
             hk.r2_pressed = self.pressed(GButton::R2);
         }
-        // Select+R1 quick-switches display mode (like Pocket Museum's MODE hotkey) on all cores;
-        // Select+L1 cycles HD-2D 3D camera view presets on all cores (including GBA).
-        if self.down(GButton::Select) && self.pressed(GButton::R1) {
+        // Unified across all platforms (NES / GB / GBC / GBA) so L1/R1 stay 100% free for games:
+        // - R3 (Right Stick click): cycle HD-2D 3D camera view presets (Select+L1 fallback)
+        // - Select+R3 (or Select+R1 fallback): quick-cycle visual filters / display modes
+        if self.down(GButton::Select) && (self.pressed(GButton::R3) || self.pressed(GButton::R1)) {
             hk.cycle_display = true;
-        }
-        if self.down(GButton::Select) && self.pressed(GButton::L1) {
+        } else if self.pressed(GButton::R3)
+            || (self.down(GButton::Select) && self.pressed(GButton::L1))
+        {
             hk.cycle_view = 1;
         }
 
@@ -352,5 +354,36 @@ impl RagControls {
         }
         let _ = painter_scale;
         ui
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r3_cycles_view_and_select_r3_cycles_display_without_l1_r1_hijack() {
+        let mut ctrl = RagControls::new();
+        // Plain R3 cycles 3D view preset.
+        ctrl.cur[GButton::R3 as usize] = true;
+        let hk = ctrl.poll_hotkeys(0.016);
+        assert_eq!(hk.cycle_view, 1);
+        assert!(!hk.cycle_display);
+
+        // Select+R3 cycles display filter without triggering view switch.
+        ctrl.cur = [false; BUTTONS];
+        ctrl.cur[GButton::Select as usize] = true;
+        ctrl.cur[GButton::R3 as usize] = true;
+        let hk = ctrl.poll_hotkeys(0.016);
+        assert!(hk.cycle_display);
+        assert_eq!(hk.cycle_view, 0);
+
+        // Plain L1 / R1 stay free for game buttons across all platforms.
+        ctrl.cur = [false; BUTTONS];
+        ctrl.cur[GButton::L1 as usize] = true;
+        ctrl.cur[GButton::R1 as usize] = true;
+        let hk = ctrl.poll_hotkeys(0.016);
+        assert_eq!(hk.cycle_view, 0);
+        assert!(!hk.cycle_display);
     }
 }
