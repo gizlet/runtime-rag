@@ -1273,27 +1273,13 @@ impl RagApp {
             self.timeline
                 .show_toast(mode_short_label(next, self.strings.zh), now);
         }
-        // Switch 3D camera angle presets:
-        // - NES / GB / GBC have no hardware L/R game buttons, so plain L1/R1 switches views in HD-2D
-        // - On all cores (including GBA), Select+L1 (and desktop F9) cycles views too!
-        let mut view_dir = hk.cycle_view;
-        if view_dir == 0
-            && self.session.mode == PlayMode::Live
-            && self.session.core_id != CoreId::Mgba
-            && self.session.config.display_mode.is_hd2d()
-            && !self.controls.down(GButton::Select)
-        {
-            if self.controls.pressed(GButton::L1) {
-                view_dir = -1;
-            } else if self.controls.pressed(GButton::R1) {
-                view_dir = 1;
-            }
-        }
-        if view_dir != 0 && self.session.mode == PlayMode::Live {
+        // Unified 3D camera angle cycling (R3 / Select+L1 / desktop F9) across all cores,
+        // keeping L1/R1 100% free for original game controls (e.g. GBA backdash & souls).
+        if hk.cycle_view != 0 && self.session.mode == PlayMode::Live {
             if !self.session.config.display_mode.is_hd2d() {
                 self.session.set_display_mode(DisplayModeId::Hd2dDynamic);
             }
-            let next_v = self.session.config.hd2d_view.cycle(view_dir);
+            let next_v = self.session.config.hd2d_view.cycle(hk.cycle_view);
             self.session.config.hd2d_view = next_v;
             let _ = self.session.store.save_config(&self.session.config);
             let label = view_preset_label(next_v, self.strings.zh);
@@ -1457,6 +1443,8 @@ impl RagApp {
             aspect_ratio: self.session.aspect_ratio(),
             move_input: move_in,
             light_input: light_in,
+            menu_preview_tilt: self.session.mode == PlayMode::Paused
+                && self.overlay.active_tab == 1,
             dt,
         };
 

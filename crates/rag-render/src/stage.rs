@@ -426,6 +426,9 @@ pub struct RenderParams {
     /// Right-stick (or desktop mouse pointer) vector in `[-1, 1]` orbiting the 3D diorama camera
     /// and swinging 360° dynamic shadows simultaneously.
     pub light_input: Option<(f32, f32)>,
+    /// True while paused on the Visuals tab so `Auto` view holds a subtle 3D showcase angle
+    /// and dragging the HD-2D Depth slider shows immediate parallax + DOF feedback on the left.
+    pub menu_preview_tilt: bool,
     pub dt: f32,
 }
 
@@ -617,12 +620,24 @@ impl StageRenderer {
             }
             target_light = (nx, ny);
             target_gb_tilt = (lx, ly);
+        } else if params.menu_preview_tilt
+            && params.mode.is_hd2d()
+            && params.hd2d_view == Hd2dViewPreset::Auto
+        {
+            // Gentle 3D showcase tilt when adjusting HD-2D sliders in the Visuals drawer so
+            // physical layer Z separation responds live alongside bokeh and cast shadows.
+            target_yaw += 7.5;
+            target_pitch += 3.0;
+            target_zoom = target_zoom.max(1.11);
         } else if params.mode == DisplayModeId::Hd2dDynamic {
             let move_mag = params.move_input.0.hypot(params.move_input.1);
             if move_mag > 0.08 {
-                // Gentle damped gameplay follow-parallax (matches Pocket Museum's natural motion)
-                target_yaw += params.move_input.0 * 4.5;
-                target_pitch += -params.move_input.1 * 2.8;
+                // Smooth damped gameplay follow-parallax (lively yet crisp for platforming)
+                target_yaw += params.move_input.0 * 6.5;
+                target_pitch += -params.move_input.1 * 3.8;
+                if params.hd2d_view != Hd2dViewPreset::WideStage {
+                    target_zoom = target_zoom.max(1.09);
+                }
                 let (lx, ly) = (
                     0.66 - params.move_input.0 * 0.28,
                     0.73 - params.move_input.1 * 0.20,
@@ -632,11 +647,11 @@ impl StageRenderer {
             } else {
                 // Subtle Pocket-Museum ambient diorama breath when idle so depth feels alive
                 let t = self.idle_time;
-                target_yaw += (t * 0.65).sin() * 1.4;
-                target_pitch += (t * 0.42).sin() * 0.8;
+                target_yaw += (t * 0.65).sin() * 2.4;
+                target_pitch += (t * 0.42).sin() * 1.2;
                 let (lx, ly) = (
-                    0.66 + (t * 0.55).cos() * 0.22,
-                    0.72 + (t * 0.55).sin() * 0.18,
+                    0.66 + (t * 0.55).cos() * 0.24,
+                    0.72 + (t * 0.55).sin() * 0.20,
                 );
                 let l = lx.hypot(ly).max(1e-4);
                 target_light = (lx / l, ly / l);
@@ -825,12 +840,12 @@ impl StageRenderer {
             .any(|(i, s)| s.kind == LayerKind::BgNear && !self.layer_slots[i].active_bands.is_empty());
 
         // Physical Z plane positions in 3D world space (camera at +CAM_DISTANCE looking at origin).
-        let z_far = -0.28 * depth_mul;
-        let z_spr_back = -0.07 * depth_mul;
-        let z_mid = (if has_bg_near { -0.04 } else { 0.00 }) * depth_mul;
-        let z_near = 0.09 * depth_mul;
-        let z_spr_front = 0.20 * depth_mul;
-        let z_hud_3d = 0.24 * depth_mul;
+        let z_far = -0.34 * depth_mul;
+        let z_spr_back = -0.09 * depth_mul;
+        let z_mid = (if has_bg_near { -0.05 } else { 0.00 }) * depth_mul;
+        let z_near = 0.11 * depth_mul;
+        let z_spr_front = 0.23 * depth_mul;
+        let z_hud_3d = 0.27 * depth_mul;
 
         let layer_z = |kind: LayerKind| -> f32 {
             match kind {
@@ -946,16 +961,32 @@ impl StageRenderer {
                 // Pass A: Silky feathered Gaussian penumbra shadow physically resting on the
                 // receiver Z plane directly behind this caster layer!
                 if planned_shadows[i] && remaining_shadows > 0 {
+                    let sh_mul = (depth_mul / 1.35).clamp(0.0, 1.18);
                     let (z_recv, spread_px, blur_px, shadow_alpha) = match slice.kind {
-                        LayerKind::BgMid => (z_far + 0.018 * depth_mul, 3.1 * depth_mul, 1.35, 0.34),
-                        LayerKind::BgNear => (z_mid + 0.018 * depth_mul, 3.5 * depth_mul, 1.35, 0.36),
-                        LayerKind::SprFront => (
-                            (if has_bg_near { z_near } else { z_mid }) + 0.022 * depth_mul,
-                            4.5 * depth_mul,
-                            1.45,
-                            0.45,
+                        LayerKind::BgMid => (
+                            z_far + 0.020 * depth_mul,
+                            3.3 * depth_mul,
+                            1.40,
+                            (0.36 * sh_mul).min(0.42),
                         ),
-                        _ => (z_far + 0.012 * depth_mul, 2.4 * depth_mul, 1.25, 0.28),
+                        LayerKind::BgNear => (
+                            z_mid + 0.020 * depth_mul,
+                            4.0 * depth_mul,
+                            1.45,
+                            (0.40 * sh_mul).min(0.48),
+                        ),
+                        LayerKind::SprFront => (
+                            (if has_bg_near { z_near } else { z_mid }) + 0.024 * depth_mul,
+                            4.8 * depth_mul,
+                            1.50,
+                            (0.46 * sh_mul).min(0.54),
+                        ),
+                        _ => (
+                            z_far + 0.014 * depth_mul,
+                            2.6 * depth_mul,
+                            1.30,
+                            (0.30 * sh_mul).min(0.36),
+                        ),
                     };
                     let recv_scale = ((CAM_DISTANCE - z_recv) / CAM_DISTANCE).clamp(0.5, 1.5);
                     let rw = base_hw * recv_scale;
@@ -994,16 +1025,17 @@ impl StageRenderer {
                 let hh = base_hh * z_scale;
 
                 if slice.kind == LayerKind::BgFar {
-                    // ~0.95 source texels ≈ 3.8px at 960w (matching Pocket Museum's 3px silky DOF!)
-                    let far_blur = if slot.is_uniform {
+                    // Scales cleanly from 0 (crisp 2D at depth=0) to creamy 2.65-texel 9-tap bokeh
+                    // + cool aerial depth haze at the 1.6x default!
+                    let far_blur = if slot.is_uniform || depth_mul <= 0.05 {
                         0.0
                     } else {
-                        (0.95 * depth_mul).clamp(0.45, 1.45)
+                        (1.65 * depth_mul).clamp(0.0, 3.0)
                     };
-                    let aerial_haze = if slot.is_uniform {
+                    let aerial_haze = if slot.is_uniform || depth_mul <= 0.05 {
                         0.0
                     } else {
-                        (0.14 * depth_mul).clamp(0.0, 0.18)
+                        (0.15 * depth_mul).clamp(0.0, 0.26)
                     };
                     let overscan = if full_bleed { 1.18 } else { 1.0 };
                     ffi::rlDisableColorBlend();
@@ -1016,11 +1048,16 @@ impl StageRenderer {
                     }
                     ffi::rlEnableColorBlend();
                 } else {
-                    // Distant GBA BgMid behind BgNear receives subtle Pocket-Museum soft focus + aerial haze.
+                    // Distant GBA BgMid behind BgNear receives 3-tier optical soft focus + light mist.
                     let mid_soft =
                         params.core == CoreId::Mgba && slice.kind == LayerKind::BgMid && has_bg_near;
-                    let blur_px = if mid_soft { (0.35 * depth_mul).clamp(0.0, 0.6) } else { 0.0 };
-                    let haze = if mid_soft { (0.06 * depth_mul).clamp(0.0, 0.09) } else { 0.0 };
+                    let mid_t = if mid_soft {
+                        ((depth_mul - 0.20) / 1.40).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let blur_px = if mid_t > 0.05 { mid_t } else { 0.0 };
+                    let haze = (0.10 * mid_t).clamp(0.0, 0.11);
                     let (uv_bands, uv_n) = slot.active_bands.padded_uv_bands(slot.h, 2.0);
                     if uv_n > 0 {
                         set_f32(sh, self.shaders.hd2d_pass_mode, 2.0);

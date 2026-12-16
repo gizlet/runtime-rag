@@ -340,6 +340,7 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
             .on_adjust(OverlayMsg::CycleViewPreset),
         list_row(s.hd2d_depth)
             .icon(Icon::Sun)
+            .detail(s.hd2d_depth_detail)
             .trailing(Trailing::Slider(depth_norm, Some(depth_label)))
             .key("rag-hd2d-depth")
             .on_change(OverlayMsg::SetDepth, 0.125),
