@@ -1,5 +1,5 @@
 //! Visual Rewind Timeline bar, Highlight Replay banner, Bullet Time / Fast Forward HUD pills,
-//! Select+Start exit hold ring, and toast notifications — all rendered via `rayui::Painter`
+//! and toast notifications — all rendered via `rayui::Painter`
 //! so every glyph & rounded card shares `rayui`'s batched ShapeAtlas & CJK fonts.
 
 use crate::i18n::UiStrings;
@@ -142,7 +142,6 @@ impl HudTimeline {
         fps: f32,
         active_speed: f32,
         replay_progress: Option<(f32, f32)>,
-        exit_hold: f32,
         viewport: ffi::Rectangle,
         now: f64,
     ) {
@@ -310,18 +309,7 @@ impl HudTimeline {
             }
         }
 
-        // 4. Select+Start 3s Hold-to-Exit Progress Ring
-        if exit_hold > 0.02 {
-            let pw = 250.0;
-            let px = 20.0;
-            let py = 20.0;
-            p.rect(px, py, pw, 44.0, 22.0, bg_dark);
-            p.outline(px, py, pw, 44.0, 22.0, 1.4, alpha(rgb(0xE35D5D), 0.8));
-            p.ring(px + 24.0, py + 22.0, 9.0, 13.0, -90.0, -90.0 + 360.0 * exit_hold, rgb(0xE35D5D));
-            p.text_mid(strings.exit_hold, px + 46.0, py + 22.0, 15.5, Weight::Bold, text_hi);
-        }
-
-        // 5. Floating Toast Notification
+        // 4. Floating Toast Notification
         if !self.toast_text.is_empty() && now < self.toast_until {
             let fade = ((self.toast_until - now) / 0.35).clamp(0.0, 1.0) as f32;
             let tw = p.measure(&self.toast_text, 17.0, Weight::Bold) + 34.0;
