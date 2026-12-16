@@ -1214,10 +1214,6 @@ impl RagApp {
         let t_frame = Instant::now();
         let hk = self.controls.poll(dt, now);
         let t_ctrl = Instant::now();
-        if hk.exit_triggered {
-            self.want_quit = true;
-            return false;
-        }
 
         // Respect Gizlet OS Fn system menu (`IsWindowFocused()` becomes false while Fn menu is open).
         let sys_focused = if self.opts.hidden || self.opts.capture_path.is_some() {
@@ -1273,8 +1269,8 @@ impl RagApp {
             self.timeline
                 .show_toast(mode_short_label(next, self.strings.zh), now);
         }
-        // Unified 3D camera angle cycling (R3 / Select+L1 / desktop F9) across all cores,
-        // keeping L1/R1 100% free for original game controls (e.g. GBA backdash & souls).
+        // Unified 3D camera angle cycling (R3 / desktop F9) across all cores,
+        // keeping all original game buttons (including L1/R1/Select/Start) 100% untouched.
         if hk.cycle_view != 0 && self.session.mode == PlayMode::Live {
             if !self.session.config.display_mode.is_hd2d() {
                 self.session.set_display_mode(DisplayModeId::Hd2dDynamic);
@@ -1484,7 +1480,6 @@ impl RagApp {
                 self.session.fps(),
                 active_speed,
                 replay_progress,
-                hk.exit_hold_progress,
                 self.stage.last_viewport,
                 now,
             );

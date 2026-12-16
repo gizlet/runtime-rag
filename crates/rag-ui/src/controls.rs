@@ -17,7 +17,6 @@ use rayui::platform::input::Pointer;
 use rayui::platform::input::{Action, Input as UiInput};
 
 const STEER: f32 = 0.55;
-const EXIT_HOLD_SECS: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HotkeyEvents {
@@ -32,9 +31,6 @@ pub struct HotkeyEvents {
     pub take_screenshot: bool,
     pub r2_held: bool,
     pub r2_pressed: bool,
-    /// Progress `0.0..=1.0` of Select+Start 3-second hold-to-exit.
-    pub exit_hold_progress: f32,
-    pub exit_triggered: bool,
 }
 
 pub struct RagControls {
@@ -47,7 +43,6 @@ pub struct RagControls {
     pub left_stick: (f32, f32),
     pub right_stick: (f32, f32),
     pub swap_ab: bool,
-    exit_hold_secs: f32,
     #[cfg(not(feature = "gizlet-os"))]
     mouse_down: bool,
     #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
@@ -74,7 +69,6 @@ impl RagControls {
             left_stick: (0.0, 0.0),
             right_stick: (0.0, 0.0),
             swap_ab,
-            exit_hold_secs: 0.0,
             #[cfg(not(feature = "gizlet-os"))]
             mouse_down: false,
             #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
@@ -106,7 +100,7 @@ impl RagControls {
 
         let frame = self.input.read(read_time);
         self.apply_frame(&frame, dt);
-        self.poll_hotkeys(dt)
+        self.poll_hotkeys()
     }
 
     fn apply_frame(&mut self, frame: &Frame, dt: f32) {
@@ -142,43 +136,19 @@ impl RagControls {
         }
     }
 
-    fn poll_hotkeys(&mut self, dt: f32) -> HotkeyEvents {
+    fn poll_hotkeys(&mut self) -> HotkeyEvents {
         let mut hk = HotkeyEvents::default();
 
-        // Select+L2 instantly opens the Visual Rewind Timeline; plain L2 toggles the native rayui menu
-        // (Fn stays reserved for Gizlet OS system menu).
-        if self.down(GButton::Select) && self.pressed(GButton::L2) {
-            hk.open_rewind = true;
-        } else {
-            hk.toggle_overlay = self.pressed(GButton::L2);
-        }
-        // Select+R2 triggers instant 15s Highlight Replay without opening the menu.
-        if self.down(GButton::Select) && self.pressed(GButton::R2) {
-            hk.start_replay = true;
-        } else if !self.down(GButton::Select) {
-            hk.r2_held = self.down(GButton::R2);
-            hk.r2_pressed = self.pressed(GButton::R2);
-        }
-        // Unified across all platforms (NES / GB / GBC / GBA) so L1/R1 stay 100% free for games:
-        // - R3 (Right Stick click): cycle HD-2D 3D camera view presets (Select+L1 fallback)
-        // - Select+R3 (or Select+R1 fallback): quick-cycle visual filters / display modes
-        if self.down(GButton::Select) && (self.pressed(GButton::R3) || self.pressed(GButton::R1)) {
-            hk.cycle_display = true;
-        } else if self.pressed(GButton::R3)
-            || (self.down(GButton::Select) && self.pressed(GButton::L1))
-        {
+        // Simple zero-combo handheld RAG controls (identical across NES / GB / GBC / GBA):
+        // - L2: toggle the native rayui menu (rewind, replay, filters, saves, quit all inside)
+        // - R2: hold/press for Fast Forward / Bullet Time / Rewind (configured in System tab)
+        // - Right Stick: tilt to orbit 3D diorama & shadows; click (R3) to cycle 3D views
+        // All other buttons (D-pad, A/B/X/Y, L1/R1, Select, Start) stay 100% pure game inputs.
+        hk.toggle_overlay = self.pressed(GButton::L2);
+        hk.r2_held = self.down(GButton::R2);
+        hk.r2_pressed = self.pressed(GButton::R2);
+        if self.pressed(GButton::R3) {
             hk.cycle_view = 1;
-        }
-
-        // Select+Start 3-second hold-to-exit (prevents accidental quits on handhelds).
-        if self.down(GButton::Select) && self.down(GButton::Start) {
-            self.exit_hold_secs = (self.exit_hold_secs + dt).min(EXIT_HOLD_SECS);
-            hk.exit_hold_progress = self.exit_hold_secs / EXIT_HOLD_SECS;
-            if self.exit_hold_secs >= EXIT_HOLD_SECS {
-                hk.exit_triggered = true;
-            }
-        } else {
-            self.exit_hold_secs = 0.0;
         }
 
         // Desktop / browser keyboard convenience shortcuts (F1-F12 / Escape) when window is ready.
@@ -362,28 +332,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn r3_cycles_view_and_select_r3_cycles_display_without_l1_r1_hijack() {
+    fn handheld_controls_use_only_l2_r2_and_r3_without_select_combos() {
         let mut ctrl = RagControls::new();
-        // Plain R3 cycles 3D view preset.
+
+        // L2 opens menu; R2 triggers shortcut; R3 cycles 3D view preset.
+        ctrl.cur[GButton::L2 as usize] = true;
+        let hk = ctrl.poll_hotkeys();
+        assert!(hk.toggle_overlay);
+        assert!(!hk.open_rewind);
+
+        ctrl.cur = [false; BUTTONS];
+        ctrl.cur[GButton::R2 as usize] = true;
+        let hk = ctrl.poll_hotkeys();
+        assert!(hk.r2_held);
+        assert!(hk.r2_pressed);
+        assert!(!hk.start_replay);
+
+        ctrl.cur = [false; BUTTONS];
         ctrl.cur[GButton::R3 as usize] = true;
-        let hk = ctrl.poll_hotkeys(0.016);
+        let hk = ctrl.poll_hotkeys();
         assert_eq!(hk.cycle_view, 1);
         assert!(!hk.cycle_display);
 
-        // Select+R3 cycles display filter without triggering view switch.
+        // No Select+ combos hijack game inputs or trigger hidden shortcuts.
         ctrl.cur = [false; BUTTONS];
         ctrl.cur[GButton::Select as usize] = true;
-        ctrl.cur[GButton::R3 as usize] = true;
-        let hk = ctrl.poll_hotkeys(0.016);
-        assert!(hk.cycle_display);
-        assert_eq!(hk.cycle_view, 0);
-
-        // Plain L1 / R1 stay free for game buttons across all platforms.
-        ctrl.cur = [false; BUTTONS];
         ctrl.cur[GButton::L1 as usize] = true;
         ctrl.cur[GButton::R1 as usize] = true;
-        let hk = ctrl.poll_hotkeys(0.016);
+        ctrl.cur[GButton::Start as usize] = true;
+        let hk = ctrl.poll_hotkeys();
         assert_eq!(hk.cycle_view, 0);
+        assert!(!hk.cycle_display);
+        assert!(!hk.open_rewind);
+        assert!(!hk.start_replay);
+
+        // Even while holding Select, L2 / R2 / R3 stay direct single-purpose controls.
+        ctrl.cur = [false; BUTTONS];
+        ctrl.cur[GButton::Select as usize] = true;
+        ctrl.cur[GButton::L2 as usize] = true;
+        ctrl.cur[GButton::R2 as usize] = true;
+        ctrl.cur[GButton::R3 as usize] = true;
+        let hk = ctrl.poll_hotkeys();
+        assert!(hk.toggle_overlay);
+        assert!(hk.r2_held);
+        assert_eq!(hk.cycle_view, 1);
+        assert!(!hk.open_rewind);
+        assert!(!hk.start_replay);
         assert!(!hk.cycle_display);
     }
 }
