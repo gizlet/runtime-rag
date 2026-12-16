@@ -20,12 +20,16 @@ use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
 use rayui::platform::fonts::Fonts;
 use rayui::theme::Theme;
+#[cfg(target_os = "emscripten")]
 use std::collections::VecDeque;
 use std::ffi::{c_void, CString};
 use std::path::PathBuf;
 #[cfg(not(target_os = "emscripten"))]
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "emscripten"))]
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 const KMS: bool = cfg!(feature = "gizlet-os");
 const VERSION: &str = match option_env!("GIZLET_APP_VERSION") {
@@ -45,6 +49,8 @@ fn install_signal_handlers() {
     unsafe {
         libc::signal(libc::SIGTERM, on_term_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_term_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+        libc::signal(libc::SIGTTIN, libc::SIG_IGN);
     }
 }
 
@@ -78,6 +84,7 @@ struct CliOpts {
     no_auto_resume: bool,
     mute: bool,
     verbose: bool,
+    profile: bool,
     window_size: Option<(i32, i32)>,
     script: Vec<ScriptAction>,
 }
@@ -213,6 +220,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
                 no_auto_resume: false,
                 mute: false,
                 verbose: false,
+                profile: false,
                 window_size: None,
                 script: Vec::new(),
             }));
@@ -256,6 +264,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         no_auto_resume: false,
         mute: std::env::var("RAG_MUTE").is_ok_and(|v| v == "1"),
         verbose: false,
+        profile: std::env::var("RAG_PROFILE").is_ok_and(|v| v == "1"),
         window_size: None,
         script: Vec::new(),
     };
@@ -286,6 +295,8 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
             opts.mute = true;
         } else if a == "--verbose" || a == "-v" {
             opts.verbose = true;
+        } else if a == "--profile" {
+            opts.profile = true;
         } else if let Some(val) = a.strip_prefix("--core=") {
             opts.core_override = Some(CoreId::parse_alias(val).ok_or_else(|| format!("unknown --core {val}"))?);
         } else if a == "--core" {
@@ -538,101 +549,430 @@ fn run_headless(opts: &CliOpts) -> Result<(), String> {
 // Real-time audio streamer (48 kHz 16-bit stereo raylib AudioStream)
 // ---------------------------------------------------------------------------
 
-const AUDIO_CHUNK_FRAMES: usize = 1024;
-const AUDIO_QUEUE_MAX_SAMPLES: usize = OUTPUT_SAMPLE_RATE as usize; // ~0.5s stereo cap
+#[cfg(not(target_os = "emscripten"))]
+mod audio_out {
+    use super::*;
 
-struct AudioOutput {
-    ready: bool,
-    stream: ffi::AudioStream,
-    queue: VecDeque<i16>,
-    chunk: Vec<i16>,
-}
+    /// Power-of-two ring capacity in stereo frames (16,384 frames ≈ 341 ms @ 48 kHz).
+    const RING_FRAMES: usize = 16_384;
+    const RING_MASK: usize = RING_FRAMES - 1;
+    /// Pre-buffer before starting playback (~48 ms: absorbs ALSA 1536-frame period + first-frame shader compile).
+    const PRIME_FRAMES: usize = 2_304;
+    /// Steady-state DRC target fill (~50 ms: crisp latency with ample ALSA/Panfrost jitter margin).
+    const TARGET_FRAMES: f64 = 2_400.0;
+    /// Soft cap above which oldest excess audio is trimmed (~125 ms max latency).
+    const MAX_LATENCY_FRAMES: usize = 6_000;
 
-impl AudioOutput {
-    fn open(muted: bool) -> Self {
-        if muted {
-            return Self::disabled();
-        }
-        unsafe {
-            ffi::InitAudioDevice();
-            if !ffi::IsAudioDeviceReady() {
-                return Self::disabled();
-            }
-            ffi::SetAudioStreamBufferSizeDefault(AUDIO_CHUNK_FRAMES as i32);
-            let stream = ffi::LoadAudioStream(OUTPUT_SAMPLE_RATE, 16, 2);
-            ffi::PlayAudioStream(stream);
+    struct AudioRing {
+        buf: Vec<i16>,
+        read: usize,
+        write: usize,
+        count: usize,
+        primed: bool,
+        active: bool,
+        muted: bool,
+        last_l: i16,
+        last_r: i16,
+        underruns: u64,
+    }
+
+    impl AudioRing {
+        fn new() -> Self {
             Self {
-                ready: true,
-                stream,
-                queue: VecDeque::with_capacity(AUDIO_CHUNK_FRAMES * 8),
-                chunk: vec![0i16; AUDIO_CHUNK_FRAMES * 2],
+                buf: vec![0i16; RING_FRAMES * 2],
+                read: 0,
+                write: 0,
+                count: 0,
+                primed: false,
+                active: false,
+                muted: false,
+                last_l: 0,
+                last_r: 0,
+                underruns: 0,
+            }
+        }
+
+        fn reset(&mut self) {
+            self.read = 0;
+            self.write = 0;
+            self.count = 0;
+            self.primed = false;
+            self.underruns = 0;
+        }
+
+        fn push(&mut self, samples: &[i16]) {
+            let frames = samples.len() / 2;
+            if frames == 0 {
+                return;
+            }
+            // Drop oldest frames if latency grows past soft cap.
+            if self.count + frames > MAX_LATENCY_FRAMES {
+                let target = TARGET_FRAMES as usize;
+                let excess = (self.count + frames).saturating_sub(target);
+                let drop_old = excess.min(self.count);
+                self.read = (self.read + drop_old) & RING_MASK;
+                self.count -= drop_old;
+            }
+            let free = RING_FRAMES.saturating_sub(self.count);
+            let to_write = frames.min(free);
+            let skip = frames - to_write;
+            let src = &samples[skip * 2..];
+            for i in 0..to_write {
+                let dst_i = self.write * 2;
+                self.buf[dst_i] = src[i * 2];
+                self.buf[dst_i + 1] = src[i * 2 + 1];
+                self.write = (self.write + 1) & RING_MASK;
+            }
+            self.count += to_write;
+            if !self.primed && self.count >= PRIME_FRAMES {
+                self.primed = true;
+            }
+        }
+
+        fn pull(&mut self, out: &mut [i16]) {
+            let frames = out.len() / 2;
+            if !self.active || self.muted || !self.primed {
+                // Smoothly decay last sample to 0 to eliminate click/pop on mute or pause.
+                for i in 0..frames {
+                    self.last_l = (self.last_l as i32 * 7 / 8) as i16;
+                    self.last_r = (self.last_r as i32 * 7 / 8) as i16;
+                    out[i * 2] = self.last_l;
+                    out[i * 2 + 1] = self.last_r;
+                }
+                return;
+            }
+
+            let avail = self.count.min(frames);
+            for i in 0..avail {
+                let src_i = self.read * 2;
+                let l = self.buf[src_i];
+                let r = self.buf[src_i + 1];
+                out[i * 2] = l;
+                out[i * 2 + 1] = r;
+                self.last_l = l;
+                self.last_r = r;
+                self.read = (self.read + 1) & RING_MASK;
+            }
+            self.count -= avail;
+
+            if avail < frames {
+                self.underruns += 1;
+                self.primed = false;
+                for i in avail..frames {
+                    self.last_l = (self.last_l as i32 * 7 / 8) as i16;
+                    self.last_r = (self.last_r as i32 * 7 / 8) as i16;
+                    out[i * 2] = self.last_l;
+                    out[i * 2 + 1] = self.last_r;
+                }
             }
         }
     }
 
-    fn disabled() -> Self {
-        Self {
-            ready: false,
-            stream: ffi::AudioStream {
-                buffer: std::ptr::null_mut(),
-                processor: std::ptr::null_mut(),
-                sampleRate: 0,
-                sampleSize: 0,
-                channels: 0,
-            },
-            queue: VecDeque::new(),
-            chunk: Vec::new(),
-        }
+    static AUDIO_RING: OnceLock<Mutex<AudioRing>> = OnceLock::new();
+
+    fn ring() -> &'static Mutex<AudioRing> {
+        AUDIO_RING.get_or_init(|| Mutex::new(AudioRing::new()))
     }
 
-    fn push_and_pump(&mut self, samples: &[i16], muted: bool) {
-        if !self.ready {
+    unsafe extern "C" fn audio_stream_cb(buffer_data: *mut c_void, frames: std::ffi::c_uint) {
+        if buffer_data.is_null() || frames == 0 {
             return;
         }
-        if !muted {
-            self.queue.extend(samples.iter().copied());
-            while self.queue.len() > AUDIO_QUEUE_MAX_SAMPLES {
-                let drop_n = (self.queue.len() - AUDIO_QUEUE_MAX_SAMPLES / 2) & !1;
-                self.queue.drain(..drop_n);
-            }
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(buffer_data as *mut i16, (frames as usize) * 2)
+        };
+        if let Ok(mut guard) = ring().lock() {
+            guard.pull(out);
         } else {
-            self.queue.clear();
+            out.fill(0);
+        }
+    }
+
+    pub struct AudioOutput {
+        ready: bool,
+        stream: ffi::AudioStream,
+    }
+
+    impl AudioOutput {
+        pub fn open(muted: bool) -> Self {
+            if muted {
+                return Self::disabled();
+            }
+            unsafe {
+                ffi::InitAudioDevice();
+                if !ffi::IsAudioDeviceReady() {
+                    return Self::disabled();
+                }
+                if let Ok(mut guard) = ring().lock() {
+                    guard.reset();
+                    guard.active = true;
+                    guard.muted = false;
+                }
+                ffi::SetAudioStreamBufferSizeDefault(512);
+                let stream = ffi::LoadAudioStream(OUTPUT_SAMPLE_RATE, 16, 2);
+                ffi::SetAudioStreamCallback(stream, Some(audio_stream_cb));
+                ffi::PlayAudioStream(stream);
+                Self { ready: true, stream }
+            }
         }
 
-        unsafe {
-            while ffi::IsAudioStreamProcessed(self.stream) {
-                let need = AUDIO_CHUNK_FRAMES * 2;
-                if self.queue.len() >= need {
-                    for s in &mut self.chunk {
-                        *s = self.queue.pop_front().unwrap_or(0);
-                    }
-                } else if !self.queue.is_empty() && !muted {
-                    let avail = self.queue.len();
-                    for i in 0..avail {
-                        self.chunk[i] = self.queue.pop_front().unwrap_or(0);
-                    }
-                    self.chunk[avail..].fill(0);
-                } else {
-                    self.chunk.fill(0);
+        pub fn disabled() -> Self {
+            Self {
+                ready: false,
+                stream: ffi::AudioStream {
+                    buffer: std::ptr::null_mut(),
+                    processor: std::ptr::null_mut(),
+                    sampleRate: 0,
+                    sampleSize: 0,
+                    channels: 0,
+                },
+            }
+        }
+
+        /// Push 48 kHz stereo samples and return a gentle Dynamic Rate Control multiplier
+        /// (`0.996..=1.004`) plus `(fill_ms, underruns)` for diagnostics.
+        pub fn push_and_pump(&mut self, samples: &[i16], muted: bool) -> (f64, f32, u64) {
+            if !self.ready {
+                return (1.0, 0.0, 0);
+            }
+            let Ok(mut guard) = ring().lock() else {
+                return (1.0, 0.0, 0);
+            };
+            guard.muted = muted;
+            if muted {
+                guard.reset();
+                return (1.0, 0.0, 0);
+            }
+            guard.push(samples);
+            let fill = guard.count as f64;
+            let underruns = guard.underruns;
+            // Gentle proportional DRC (±2.0% max, matching RetroArch's timing skew range) keeps
+            // the ring locked to TARGET_FRAMES (~50 ms) across 59.5–60.1 Hz & ALSA clock drift.
+            let err = ((fill - TARGET_FRAMES) / TARGET_FRAMES).clamp(-1.0, 1.0);
+            let nudge = 1.0 + err * 0.020;
+            let fill_ms = (fill * 1000.0 / f64::from(OUTPUT_SAMPLE_RATE)) as f32;
+            (nudge, fill_ms, underruns)
+        }
+    }
+
+    impl Drop for AudioOutput {
+        fn drop(&mut self) {
+            if self.ready {
+                if let Ok(mut guard) = ring().lock() {
+                    guard.active = false;
+                    guard.reset();
                 }
-                ffi::UpdateAudioStream(
-                    self.stream,
-                    self.chunk.as_ptr() as *const c_void,
-                    AUDIO_CHUNK_FRAMES as i32,
-                );
+                unsafe {
+                    ffi::SetAudioStreamCallback(self.stream, None);
+                    ffi::StopAudioStream(self.stream);
+                    ffi::UnloadAudioStream(self.stream);
+                    ffi::CloseAudioDevice();
+                }
             }
         }
     }
 }
 
-impl Drop for AudioOutput {
-    fn drop(&mut self) {
-        if self.ready {
-            unsafe {
-                ffi::StopAudioStream(self.stream);
-                ffi::UnloadAudioStream(self.stream);
-                ffi::CloseAudioDevice();
+#[cfg(target_os = "emscripten")]
+mod audio_out {
+    use super::*;
+
+    const AUDIO_CHUNK_FRAMES: usize = 512;
+    const AUDIO_QUEUE_MAX_SAMPLES: usize = OUTPUT_SAMPLE_RATE as usize / 2;
+
+    pub struct AudioOutput {
+        ready: bool,
+        stream: ffi::AudioStream,
+        queue: VecDeque<i16>,
+        chunk: Vec<i16>,
+    }
+
+    impl AudioOutput {
+        pub fn open(muted: bool) -> Self {
+            if muted {
+                return Self::disabled();
             }
+            unsafe {
+                ffi::InitAudioDevice();
+                if !ffi::IsAudioDeviceReady() {
+                    return Self::disabled();
+                }
+                ffi::SetAudioStreamBufferSizeDefault(AUDIO_CHUNK_FRAMES as i32);
+                let stream = ffi::LoadAudioStream(OUTPUT_SAMPLE_RATE, 16, 2);
+                ffi::PlayAudioStream(stream);
+                Self {
+                    ready: true,
+                    stream,
+                    queue: VecDeque::with_capacity(AUDIO_CHUNK_FRAMES * 8),
+                    chunk: vec![0i16; AUDIO_CHUNK_FRAMES * 2],
+                }
+            }
+        }
+
+        pub fn disabled() -> Self {
+            Self {
+                ready: false,
+                stream: ffi::AudioStream {
+                    buffer: std::ptr::null_mut(),
+                    processor: std::ptr::null_mut(),
+                    sampleRate: 0,
+                    sampleSize: 0,
+                    channels: 0,
+                },
+                queue: VecDeque::new(),
+                chunk: Vec::new(),
+            }
+        }
+
+        pub fn push_and_pump(&mut self, samples: &[i16], muted: bool) -> (f64, f32, u64) {
+            if !self.ready {
+                return (1.0, 0.0, 0);
+            }
+            if !muted {
+                self.queue.extend(samples.iter().copied());
+                while self.queue.len() > AUDIO_QUEUE_MAX_SAMPLES {
+                    let drop_n = (self.queue.len() - AUDIO_QUEUE_MAX_SAMPLES / 2) & !1;
+                    self.queue.drain(..drop_n);
+                }
+            } else {
+                self.queue.clear();
+            }
+
+            let need = AUDIO_CHUNK_FRAMES * 2;
+            unsafe {
+                while ffi::IsAudioStreamProcessed(self.stream) {
+                    if muted {
+                        self.chunk.fill(0);
+                    } else if self.queue.len() >= need {
+                        for s in &mut self.chunk {
+                            *s = self.queue.pop_front().unwrap_or(0);
+                        }
+                    } else {
+                        // Never zero-pad partial live chunks (causes 46 Hz crackle); wait for next frame.
+                        break;
+                    }
+                    ffi::UpdateAudioStream(
+                        self.stream,
+                        self.chunk.as_ptr() as *const c_void,
+                        AUDIO_CHUNK_FRAMES as i32,
+                    );
+                }
+            }
+            let fill_ms = ((self.queue.len() / 2) as f32) * 1000.0 / (OUTPUT_SAMPLE_RATE as f32);
+            (1.0, fill_ms, 0)
+        }
+    }
+
+    impl Drop for AudioOutput {
+        fn drop(&mut self) {
+            if self.ready {
+                unsafe {
+                    ffi::StopAudioStream(self.stream);
+                    ffi::UnloadAudioStream(self.stream);
+                    ffi::CloseAudioDevice();
+                }
+            }
+        }
+    }
+}
+
+use audio_out::AudioOutput;
+
+/// Guard placed as the VERY LAST field of `RagApp` so all GPU textures, shaders, fonts,
+/// and audio streams drop cleanly BEFORE tearing down the render batch and closing the GL context.
+struct WindowGuard {
+    #[cfg(not(target_os = "emscripten"))]
+    batch: Option<Box<ffi::rlRenderBatch>>,
+}
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        #[cfg(not(target_os = "emscripten"))]
+        if let Some(batch) = self.batch.take() {
+            unsafe {
+                ffi::rlSetRenderBatchActive(std::ptr::null_mut());
+                ffi::rlUnloadRenderBatch(*batch);
+            }
+        }
+        unsafe {
+            if ffi::IsWindowReady() {
+                ffi::CloseWindow();
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct FrameProfiler {
+    enabled: bool,
+    frames: u32,
+    ctrl_us: u64,
+    emul_us: u64,
+    upload_us: u64,
+    draw_us: u64,
+    end_us: u64,
+    total_us: u64,
+    worst_us: u64,
+}
+
+impl FrameProfiler {
+    fn from_env() -> Self {
+        Self {
+            enabled: std::env::var("RAG_PROFILE").is_ok_and(|v| v == "1"),
+            ..Self::default()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        ctrl_us: u64,
+        emul_us: u64,
+        upload_us: u64,
+        draw_us: u64,
+        end_us: u64,
+        total_us: u64,
+        audio_ms: f32,
+        underruns: u64,
+        draws: u32,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        self.frames += 1;
+        self.ctrl_us += ctrl_us;
+        self.emul_us += emul_us;
+        self.upload_us += upload_us;
+        self.draw_us += draw_us;
+        self.end_us += end_us;
+        self.total_us += total_us;
+        self.worst_us = self.worst_us.max(total_us);
+        if self.frames >= 120 {
+            let n = f64::from(self.frames) * 1000.0;
+            let avg_ms = self.total_us as f64 / n;
+            let fps = if avg_ms > 0.01 { 1000.0 / avg_ms } else { 0.0 };
+            eprintln!(
+                "[RAG-PROF] {:.1} fps | total={:.2}ms worst={:.2}ms | ctrl={:.2} emul={:.2} up={:.2} draw={:.2} end={:.2} | draws={} audio={:.1}ms ur={}",
+                fps,
+                avg_ms,
+                self.worst_us as f64 / 1000.0,
+                self.ctrl_us as f64 / n,
+                self.emul_us as f64 / n,
+                self.upload_us as f64 / n,
+                self.draw_us as f64 / n,
+                self.end_us as f64 / n,
+                draws,
+                audio_ms,
+                underruns,
+            );
+            self.frames = 0;
+            self.ctrl_us = 0;
+            self.emul_us = 0;
+            self.upload_us = 0;
+            self.draw_us = 0;
+            self.end_us = 0;
+            self.total_us = 0;
+            self.worst_us = 0;
         }
     }
 }
@@ -652,14 +992,15 @@ struct RagApp {
     strings: UiStrings,
     audio: AudioOutput,
     power: PowerLease,
+    profiler: FrameProfiler,
     bullet_toggled: bool,
     want_quit: bool,
     captured: bool,
     tick_index: u64,
     start_time: f64,
     last_tick_time: f64,
-    #[cfg(not(target_os = "emscripten"))]
-    batch: Option<Box<ffi::rlRenderBatch>>,
+    /// MUST stay last so `CloseWindow()` runs strictly after all GPU resources drop!
+    _window: WindowGuard,
 }
 
 impl RagApp {
@@ -716,6 +1057,8 @@ impl RagApp {
             }
             ffi::SetExitKey(0);
             if !cfg!(target_os = "emscripten") {
+                // Gizlet OS DRM uses non-blocking 8-buffer GBM page-flips, so SetTargetFPS(60)
+                // (backed by Linux 1ns hrtimer) is required to pace 60.00 FPS cleanly.
                 ffi::SetTargetFPS(if hidden { 0 } else { 60 });
             }
             if !KMS && !cfg!(target_os = "emscripten") {
@@ -748,6 +1091,7 @@ impl RagApp {
 
         let audio = AudioOutput::open(opts.mute || hidden);
         let bullet_toggled = opts.bullet_time;
+        let profile_enabled = opts.profile;
         let start_time = unsafe { ffi::GetTime() };
 
         // Log geometry & core banner for diagnostics.
@@ -775,14 +1119,17 @@ impl RagApp {
             strings,
             audio,
             power: PowerLease::new(),
+            profiler: FrameProfiler { enabled: profile_enabled, ..FrameProfiler::from_env() },
             bullet_toggled,
             want_quit: false,
             captured: false,
             tick_index: 0,
             start_time,
             last_tick_time: 0.0,
-            #[cfg(not(target_os = "emscripten"))]
-            batch,
+            _window: WindowGuard {
+                #[cfg(not(target_os = "emscripten"))]
+                batch,
+            },
         })
     }
 
@@ -825,7 +1172,9 @@ impl RagApp {
             }
         }
 
+        let t_frame = Instant::now();
         let hk = self.controls.poll(dt, now);
+        let t_ctrl = Instant::now();
         if hk.exit_triggered {
             self.want_quit = true;
             return false;
@@ -911,7 +1260,12 @@ impl RagApp {
         }
 
         // Mode-specific controls & emulation step.
+        let t_emul_start = Instant::now();
         let mut active_speed = 1.0f32;
+        let lock_vsync_1to1 = KMS
+            && !self.opts.hidden
+            && self.opts.capture_path.is_none()
+            && (58.0..=62.0).contains(&self.session.fps());
         match self.session.mode {
             PlayMode::Live => {
                 if hk.r2_pressed && self.session.config.r2_action == R2Action::Rewind {
@@ -930,7 +1284,12 @@ impl RagApp {
                     if self.tick_index == 0 {
                         println!("[rag-web] frame0:step");
                     }
-                    self.session.step_display_tick(step_dt, bits, active_speed);
+                    self.session.step_display_tick_ex(
+                        step_dt,
+                        bits,
+                        active_speed,
+                        lock_vsync_1to1,
+                    );
                     #[cfg(target_os = "emscripten")]
                     if self.tick_index == 0 {
                         println!("[rag-web] frame0:step-done");
@@ -979,17 +1338,26 @@ impl RagApp {
             }
             PlayMode::Paused => {}
         }
+        let t_emul_end = Instant::now();
 
         // Hold Gizlet OS power awake lease only while actively playing/replaying.
         self.power.set_awake(
             sys_focused && matches!(self.session.mode, PlayMode::Live | PlayMode::Replay),
         );
 
-        // Pump 48 kHz stereo audio stream.
+        // Pump 48 kHz stereo audio stream and apply Dynamic Rate Control when VSync-locked.
         let mute_audio = !sys_focused || matches!(self.session.mode, PlayMode::Paused | PlayMode::RewindScrub);
-        self.audio.push_and_pump(&self.session.audio_out, mute_audio);
+        let (drc_nudge, audio_ms, audio_ur) =
+            self.audio.push_and_pump(&self.session.audio_out, mute_audio);
+        self.session
+            .set_audio_rate_nudge(if lock_vsync_1to1 && (active_speed - 1.0).abs() < 0.02 {
+                drc_nudge
+            } else {
+                1.0
+            });
 
         // Pre-pass GPU texture uploads BEFORE BeginDrawing() (keeps Mali-G31 single render pass).
+        let t_up_start = Instant::now();
         #[cfg(target_os = "emscripten")]
         if self.tick_index == 0 {
             println!("[rag-web] frame0:upload");
@@ -1006,6 +1374,7 @@ impl RagApp {
         self.painter.resize();
         self.painter.begin_frame();
         self.painter.images.poll(now);
+        let t_up_end = Instant::now();
 
         let move_in = self.controls.parallax_move();
         let light_in = self.controls.light_vector(self.stage.last_viewport);
@@ -1033,6 +1402,7 @@ impl RagApp {
             .as_ref()
             .map(|pb| (pb.progress(), pb.remaining_seconds(self.session.fps())));
 
+        let t_draw_start = Instant::now();
         unsafe { ffi::BeginDrawing() };
 
         // 1. Game stage (L1 filters or L2 HD-2D layered theater)
@@ -1089,7 +1459,20 @@ impl RagApp {
             }
         }
 
+        let t_end_start = Instant::now();
         unsafe { ffi::EndDrawing() };
+        let t_done = Instant::now();
+        self.profiler.record(
+            t_ctrl.duration_since(t_frame).as_micros() as u64,
+            t_emul_end.duration_since(t_emul_start).as_micros() as u64,
+            t_up_end.duration_since(t_up_start).as_micros() as u64,
+            t_end_start.duration_since(t_draw_start).as_micros() as u64,
+            t_done.duration_since(t_end_start).as_micros() as u64,
+            t_done.duration_since(t_frame).as_micros() as u64,
+            audio_ms,
+            audio_ur,
+            self.stage.last_draw_calls,
+        );
         #[cfg(target_os = "emscripten")]
         if self.tick_index == 0 {
             println!("[rag-web] frame0:draw-done");
@@ -1151,23 +1534,6 @@ impl RagApp {
                 fn rag_web_flush_saves();
             }
             rag_web_flush_saves();
-        }
-    }
-}
-
-impl Drop for RagApp {
-    fn drop(&mut self) {
-        #[cfg(not(target_os = "emscripten"))]
-        if let Some(batch) = self.batch.take() {
-            unsafe {
-                ffi::rlSetRenderBatchActive(std::ptr::null_mut());
-                ffi::rlUnloadRenderBatch(*batch);
-            }
-        }
-        unsafe {
-            if ffi::IsWindowReady() {
-                ffi::CloseWindow();
-            }
         }
     }
 }

@@ -1,28 +1,26 @@
+diff -ruN orig/libretro/libretro.cpp patched/libretro/libretro.cpp
 --- a/libretro/libretro.cpp	2026-12-14 06:52:15
-+++ b/libretro/libretro.cpp	2026-12-15 17:55:17
++++ b/libretro/libretro.cpp	2026-12-16 11:48:57
 @@ -1,4 +1,5 @@
  #include "libretro.h"
 +#include "gizlet_layers.h"
  #include "libretro_core_options.h"
  #include <stdint.h>
  #include <string.h>
-@@ -52,6 +53,266 @@
+@@ -52,6 +53,251 @@
  static retro_input_poll_t input_poll_cb;
  static retro_input_state_t input_state_cb;
  
 +/* Gizlet PPU layer separation bridge (include/gizlet_layers.h) */
 +extern "C" int gizlet_nes_layers_enabled = 0;
++extern "C" uint32_t gizlet_nes_px[256 * 240] = {0};
++extern "C" uint16_t gizlet_nes_line_scroll[240] = {0};
++extern "C" int gizlet_nes_sp0_line = -1;
 +
 +static gizlet_layer_frame_cb_t gizlet_layer_cb = NULL;
 +static uint32_t gizlet_nes_lut[512];
-+static uint16_t gizlet_nes_bg0[256 * 240];
-+static uint16_t gizlet_nes_bg[256 * 240];
-+static uint16_t gizlet_nes_spr[256 * 240];
-+static uint8_t  gizlet_nes_spr_behind[256 * 240];
-+static uint16_t gizlet_nes_line_scroll[240];
 +static uint16_t gizlet_nes_prev_scroll[240];
 +static uint8_t  gizlet_nes_line_moved[240];
-+static int      gizlet_nes_sp0_line = -1;
 +static int      gizlet_nes_latched_top_hud = -1;
 +static int      gizlet_nes_latched_top_ttl = 0;
 +
@@ -45,43 +43,10 @@
 +
 +extern "C" void gizlet_nes_begin_frame(void)
 +{
-+   memset(gizlet_nes_bg0, 0, sizeof(gizlet_nes_bg0));
-+   memset(gizlet_nes_bg, 0xFF, sizeof(gizlet_nes_bg));
-+   memset(gizlet_nes_spr, 0xFF, sizeof(gizlet_nes_spr));
-+   memset(gizlet_nes_spr_behind, 0, sizeof(gizlet_nes_spr_behind));
++   /* 0xFF sets bg_p=0x3FF and spr_p=0x3FF (transparent) across all unrendered border lines. */
++   memset(gizlet_nes_px, 0xFF, sizeof(gizlet_nes_px));
 +   memset(gizlet_nes_line_scroll, 0, sizeof(gizlet_nes_line_scroll));
 +   gizlet_nes_sp0_line = -1;
-+}
-+
-+extern "C" void gizlet_nes_record_pixel(unsigned idx, unsigned bg0_pal, unsigned bg_pal,
-+                                        unsigned spr_pal, int spr_behind, int sp0_hit,
-+                                        unsigned scroll_x)
-+{
-+   if (idx >= 256u * 240u)
-+      return;
-+   gizlet_nes_bg0[idx] = (uint16_t)(bg0_pal & 511u);
-+   gizlet_nes_bg[idx] = (bg_pal == 0xFFFFu) ? 0xFFFFu : (uint16_t)(bg_pal & 511u);
-+   gizlet_nes_spr[idx] = (spr_pal == 0xFFFFu) ? 0xFFFFu : (uint16_t)(spr_pal & 511u);
-+   gizlet_nes_spr_behind[idx] = (uint8_t)(spr_behind ? 1 : 0);
-+   if ((idx & 255u) == 128u)
-+      gizlet_nes_line_scroll[idx >> 8] = (uint16_t)scroll_x;
-+   if (sp0_hit && gizlet_nes_sp0_line < 0)
-+      gizlet_nes_sp0_line = (int)(idx >> 8);
-+}
-+
-+extern "C" void gizlet_nes_record_blank(unsigned start_idx, unsigned count, unsigned pal)
-+{
-+   uint16_t p = (uint16_t)(pal & 511u);
-+   for (unsigned k = 0; k < count; ++k)
-+   {
-+      unsigned idx = start_idx + k;
-+      if (idx >= 256u * 240u)
-+         break;
-+      gizlet_nes_bg0[idx] = p;
-+      gizlet_nes_bg[idx] = 0xFFFFu;
-+      gizlet_nes_spr[idx] = 0xFFFFu;
-+      gizlet_nes_spr_behind[idx] = 0;
-+   }
 +}
 +
 +static void gizlet_nes_poll_layer_cb(void)
@@ -153,58 +118,79 @@
 +         bot_hud_start = y + 1;
 +   }
 +
-+   uint16_t playfield_bg0 = gizlet_nes_bg0[120 * 256 + 128];
++   const size_t layer_bytes = (size_t)w * (size_t)h * sizeof(uint32_t);
++   memset(gizlet_layer_spr_back, 0, layer_bytes);
++   memset(gizlet_layer_bg_mid, 0, layer_bytes);
++   memset(gizlet_layer_spr_front, 0, layer_bytes);
++   memset(gizlet_layer_hud, 0, layer_bytes);
++
++   const uint32_t *lut = gizlet_nes_lut;
++   const uint32_t playfield_bg0 = gizlet_nes_px[120 * 256 + 128] & 511u;
 +   int has_spr_back = 0;
 +   int has_spr_front = 0;
 +   int has_hud = 0;
 +
 +   for (int dy = 0; dy < h; ++dy)
 +   {
-+      int sy = oy + dy;
-+      int in_top_hud = (sy < top_hud_end);
-+      int in_bot_hud = (sy >= bot_hud_start);
-+      for (int dx = 0; dx < w; ++dx)
++      const int sy = oy + dy;
++      const uint32_t *src_row = gizlet_nes_px + (size_t)sy * 256u + (size_t)ox;
++      const size_t row_off = (size_t)dy * (size_t)w;
++      uint32_t *far_row = gizlet_layer_bg_far + row_off;
++
++      if (sy < top_hud_end || sy >= bot_hud_start)
 +      {
-+         int sx = ox + dx;
-+         unsigned sidx = (unsigned)(sy * 256 + sx);
-+         unsigned didx = (unsigned)(dy * w + dx);
-+         uint16_t bg0_p = gizlet_nes_bg0[sidx];
-+         uint16_t bg_p = gizlet_nes_bg[sidx];
-+         uint16_t spr_p = gizlet_nes_spr[sidx];
-+         uint8_t spr_b = gizlet_nes_spr_behind[sidx];
-+
-+         gizlet_layer_bg_far[didx] = gizlet_nes_lut[bg0_p];
-+         gizlet_layer_spr_back[didx] = 0u;
-+         gizlet_layer_bg_mid[didx] = 0u;
-+         gizlet_layer_spr_front[didx] = 0u;
-+         gizlet_layer_hud[didx] = 0u;
-+
-+         if (in_top_hud || in_bot_hud)
++         const int in_bot_hud = (sy >= bot_hud_start);
++         uint32_t *hud_row = gizlet_layer_hud + row_off;
++         for (int dx = 0; dx < w; ++dx)
 +         {
++            const uint32_t px = src_row[dx];
++            const uint32_t bg0_p = px & 511u;
++            const uint32_t bg_p = (px >> 9) & 0x3FFu;
++            const uint32_t spr_p = (px >> 19) & 0x3FFu;
++            const uint32_t spr_b = (px >> 29) & 1u;
++
++            far_row[dx] = lut[bg0_p];
 +            uint32_t hud_px = 0u;
-+            if (spr_p != 0xFFFFu && (!spr_b || bg_p == 0xFFFFu))
-+               hud_px = gizlet_nes_lut[spr_p];
-+            else if (bg_p != 0xFFFFu)
-+               hud_px = gizlet_nes_lut[bg_p];
++            if (spr_p != 0x3FFu && (!spr_b || bg_p == 0x3FFu))
++               hud_px = lut[spr_p];
++            else if (bg_p != 0x3FFu)
++               hud_px = lut[bg_p];
 +            else if (in_bot_hud || bg0_p != playfield_bg0)
-+               hud_px = gizlet_nes_lut[bg0_p];
-+            gizlet_layer_hud[didx] = hud_px;
++               hud_px = lut[bg0_p];
 +            if (hud_px)
++            {
++               hud_row[dx] = hud_px;
 +               has_hud = 1;
-+         }
-+         else
-+         {
-+            if (spr_p != 0xFFFFu && spr_b)
-+            {
-+               gizlet_layer_spr_back[didx] = gizlet_nes_lut[spr_p];
-+               has_spr_back = 1;
 +            }
-+            if (bg_p != 0xFFFFu)
-+               gizlet_layer_bg_mid[didx] = gizlet_nes_lut[bg_p];
-+            if (spr_p != 0xFFFFu && !spr_b)
++         }
++      }
++      else
++      {
++         uint32_t *mid_row = gizlet_layer_bg_mid + row_off;
++         uint32_t *sbf_row = gizlet_layer_spr_front + row_off;
++         uint32_t *sbb_row = gizlet_layer_spr_back + row_off;
++         for (int dx = 0; dx < w; ++dx)
++         {
++            const uint32_t px = src_row[dx];
++            const uint32_t bg0_p = px & 511u;
++            const uint32_t bg_p = (px >> 9) & 0x3FFu;
++            const uint32_t spr_p = (px >> 19) & 0x3FFu;
++
++            far_row[dx] = lut[bg0_p];
++            if (bg_p != 0x3FFu)
++               mid_row[dx] = lut[bg_p];
++            if (spr_p != 0x3FFu)
 +            {
-+               gizlet_layer_spr_front[didx] = gizlet_nes_lut[spr_p];
-+               has_spr_front = 1;
++               if ((px >> 29) & 1u)
++               {
++                  sbb_row[dx] = lut[spr_p];
++                  has_spr_back = 1;
++               }
++               else
++               {
++                  sbf_row[dx] = lut[spr_p];
++                  has_spr_front = 1;
++               }
 +            }
 +         }
 +      }
@@ -273,7 +259,7 @@
  #ifdef _3DS
  extern "C" void* linearMemAlign(size_t size, size_t alignment);
  extern "C" void linearFree(void* mem);
-@@ -704,6 +965,7 @@
+@@ -704,6 +950,7 @@
     struct retro_vfs_interface_info vfs_iface_info;
  
     environ_cb = cb;
@@ -281,7 +267,7 @@
     libretro_set_core_options(environ_cb,
           &libretro_supports_option_categories);
  
-@@ -1729,6 +1991,7 @@
+@@ -1729,6 +1976,7 @@
  
  void retro_run(void)
  {
@@ -289,7 +275,7 @@
     /* Reassign the request every frame: length[0] comes back holding
      * what was written, and the core clamps to what it has, so leaving
      * the returned value in place would ratchet the request down and
-@@ -1778,6 +2041,9 @@
+@@ -1778,6 +2026,9 @@
  
     size_t vboffset = (video_width * overscan_v_top) +
        mask_to_frame(overscan_h_left);
@@ -299,25 +285,27 @@
  
     video_cb(video_buffer + vboffset,
        get_frame_width(),
+diff -ruN orig/source/core/NstPpu.cpp patched/source/core/NstPpu.cpp
 --- a/source/core/NstPpu.cpp	2026-12-14 06:52:15
-+++ b/source/core/NstPpu.cpp	2026-12-15 17:55:17
-@@ -25,6 +25,15 @@
++++ b/source/core/NstPpu.cpp	2026-12-16 11:48:32
+@@ -25,6 +25,16 @@
  #include <cstring>
  #include "NstCpu.hpp"
  #include "NstPpu.hpp"
 +
++#include <stdint.h>
++
 +extern "C" {
 +	extern int gizlet_nes_layers_enabled;
++	extern uint32_t gizlet_nes_px[256 * 240];
++	extern uint16_t gizlet_nes_line_scroll[240];
++	extern int gizlet_nes_sp0_line;
 +	void gizlet_nes_begin_frame(void);
-+	void gizlet_nes_record_pixel(unsigned idx, unsigned bg0_pal, unsigned bg_pal,
-+	                             unsigned spr_pal, int spr_behind, int sp0_hit,
-+	                             unsigned scroll_x);
-+	void gizlet_nes_record_blank(unsigned start_idx, unsigned count, unsigned pal);
 +}
  #include "NstState.hpp"
  
  namespace Nes
-@@ -614,6 +623,7 @@
+@@ -614,6 +624,7 @@
  
  			oam.limit = oam.buffer + (oam.spriteLimit ? Oam::STD_LINE_SPRITES*4 : Oam::MAX_LINE_SPRITES*4);
  			output.target = output.pixels;
@@ -325,7 +313,7 @@
  
  			Cycle frame;
  
-@@ -2017,8 +2027,12 @@
+@@ -2017,8 +2028,12 @@
  
  		NST_FORCE_INLINE void Ppu::RenderPixel()
  		{
@@ -339,7 +327,7 @@
  
  			/* Every unit steps every dot, so the loop cannot stop at the first
  			 * one that draws: a counter still running has to run whether or not
-@@ -2042,8 +2056,14 @@
+@@ -2042,8 +2057,14 @@
  					taken = 1;
  
  					if (pixel & sprite->zero)
@@ -354,17 +342,24 @@
  					if (!(pixel & sprite->behind))
  						pixel = sprite->palette + x;
  				}
-@@ -2051,14 +2071,25 @@
+@@ -2051,14 +2072,32 @@
  
  			Video::Screen::Pixel* const NST_RESTRICT target = output.target++;
  			*target = output.palette[pixel];
 +			if (gizlet_nes_layers_enabled)
 +			{
 +				const unsigned idx = static_cast<unsigned>(target - output.pixels);
-+				const unsigned bg0_p = output.palette[0];
-+				const unsigned bg_p = (bg_raw & 3u) ? output.palette[bg_raw] : 0xFFFFu;
-+				const unsigned sx = ((scroll.address & 0x1Fu) << 3) | (scroll.xFine & 7u);
-+				gizlet_nes_record_pixel(idx, bg0_p, bg_p, spr_pal, spr_behind, sp0_hit, sx);
++				if (idx < 256u * 240u)
++				{
++					const uint32_t bg0_p = static_cast<uint32_t>(output.palette[0] & 511u);
++					const uint32_t bg_p = (bg_raw & 3u) ? static_cast<uint32_t>(output.palette[bg_raw] & 511u) : 0x3FFu;
++					const uint32_t sp_p = (spr_pal == 0xFFFFu) ? 0x3FFu : static_cast<uint32_t>(spr_pal & 511u);
++					gizlet_nes_px[idx] = bg0_p | (bg_p << 9) | (sp_p << 19) | (spr_behind ? (1u << 29) : 0u);
++					if ((idx & 255u) == 128u)
++						gizlet_nes_line_scroll[idx >> 8] = static_cast<uint16_t>(((scroll.address & 0x1Fu) << 3) | (scroll.xFine & 7u));
++					if (sp0_hit && gizlet_nes_sp0_line < 0)
++						gizlet_nes_sp0_line = static_cast<int>(idx >> 8);
++				}
 +			}
  		}
  
@@ -381,7 +376,7 @@
  
  			for (Oam::Output* NST_RESTRICT sprite=oam.output, *const end=oam.visible; sprite != end; ++sprite)
  			{
-@@ -2076,6 +2107,8 @@
+@@ -2076,6 +2115,8 @@
  				if (x && !taken)
  				{
  					taken = 1;
@@ -390,22 +385,25 @@
  
  					if (!(pixel & sprite->behind))
  						pixel = sprite->palette + x;
-@@ -2084,6 +2117,14 @@
+@@ -2084,6 +2125,17 @@
  
  			Video::Screen::Pixel* const NST_RESTRICT target = output.target++;
  			*target = output.palette[pixel];
 +			if (gizlet_nes_layers_enabled)
 +			{
 +				const unsigned idx = static_cast<unsigned>(target - output.pixels);
-+				const unsigned bg0_p = output.palette[0];
-+				const unsigned bg_p = (bg_raw & 3u) ? output.palette[bg_raw] : 0xFFFFu;
-+				const unsigned sx = ((scroll.address & 0x1Fu) << 3) | (scroll.xFine & 7u);
-+				gizlet_nes_record_pixel(idx, bg0_p, bg_p, spr_pal, spr_behind, 0, sx);
++				if (idx < 256u * 240u)
++				{
++					const uint32_t bg0_p = static_cast<uint32_t>(output.palette[0] & 511u);
++					const uint32_t bg_p = (bg_raw & 3u) ? static_cast<uint32_t>(output.palette[bg_raw] & 511u) : 0x3FFu;
++					const uint32_t sp_p = (spr_pal == 0xFFFFu) ? 0x3FFu : static_cast<uint32_t>(spr_pal & 511u);
++					gizlet_nes_px[idx] = bg0_p | (bg_p << 9) | (sp_p << 19) | (spr_behind ? (1u << 29) : 0u);
++				}
 +			}
  		}
  
  		NST_NO_INLINE void Ppu::Run()
-@@ -3930,11 +3971,16 @@
+@@ -3930,11 +3982,22 @@
  						 * backdrop written below is what shows in the meantime, and
  						 * tiles.mask is zero regardless.
  						*/
@@ -418,12 +416,19 @@
  						while (++i != hClock);
 +
 +						if (gizlet_nes_layers_enabled)
-+							gizlet_nes_record_blank(blank_start, blank_count, pixel);
++						{
++							const uint32_t bp = static_cast<uint32_t>(pixel & 511u) | (0x3FFu << 9) | (0x3FFu << 19);
++							unsigned end_idx = blank_start + blank_count;
++							if (end_idx > 256u * 240u) end_idx = 256u * 240u;
++							for (unsigned k = blank_start; k < end_idx; ++k)
++								gizlet_nes_px[k] = bp;
++						}
  
  						output.target = target;
  
+diff -ruN orig/source/core/NstVideoRenderer.cpp patched/source/core/NstVideoRenderer.cpp
 --- a/source/core/NstVideoRenderer.cpp	2026-12-14 06:52:15
-+++ b/source/core/NstVideoRenderer.cpp	2026-12-15 17:55:17
++++ b/source/core/NstVideoRenderer.cpp	2026-12-16 11:47:28
 @@ -29,6 +29,8 @@
  #include "NstAssert.hpp"
  #include "NstFpuPrecision.hpp"

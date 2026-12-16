@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 #ifndef GIZLET_RUNNER_VERSION
-#define GIZLET_RUNNER_VERSION "0.1.0"
+#define GIZLET_RUNNER_VERSION "0.1.1"
 #endif
 
 int main(int argc, char **argv) {

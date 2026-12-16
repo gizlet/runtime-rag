@@ -12,6 +12,9 @@ use raylib_sys as ffi;
 use std::ffi::c_void;
 
 const MAX_LAYERS: usize = 6;
+/// 4-slot texture ring prevents synchronous Panfrost pipeline stalls on 8-buffer GBM
+/// (2–3 frames in flight on Mali-G31) when uploading new emulator video/layer frames.
+const TEX_RING: usize = 4;
 pub const MAX_HD2D_DRAW_CALLS: usize = 8;
 
 /// Plan which layer slices emit a cast-shadow pass while strictly keeping total HD-2D
@@ -53,33 +56,157 @@ pub fn plan_hd2d_shadows(slices: &[rag_core::LayerSlice], depth_mul: f32) -> [bo
 }
 
 struct TexSlot {
-    tex: ffi::Texture2D,
+    tex: [ffi::Texture2D; TEX_RING],
+    head: usize,
+    uploads: u64,
     w: u32,
     h: u32,
     bilinear: bool,
+    /// Inclusive vertical row bounds `(y_min, y_max)` of visible (alpha > 0) pixels in the
+    /// current frame; `None` means the slice is completely transparent and can skip drawing.
+    active_y: Option<(u32, u32)>,
+    /// Last uploaded RGBA fingerprint when `dedup` is enabled (skips unchanged static layers).
+    last_hash: Option<u64>,
 }
 
 impl Default for TexSlot {
     fn default() -> Self {
+        let empty = ffi::Texture2D { id: 0, width: 0, height: 0, mipmaps: 0, format: 0 };
         Self {
-            tex: ffi::Texture2D { id: 0, width: 0, height: 0, mipmaps: 0, format: 0 },
+            tex: [empty; TEX_RING],
+            head: 0,
+            uploads: 0,
             w: 0,
             h: 0,
             bilinear: false,
+            active_y: None,
+            last_hash: None,
         }
     }
 }
 
+/// Fast two-lane 64-bit RGBA fingerprint to skip redundant Panfrost `glTexSubImage2D` swizzles
+/// on static HD-2D layers (e.g. solid sky backdrop and unchanged HUD status bars).
+fn hash_rgba(rgba: &[u8]) -> u64 {
+    let mut h0: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h1: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut chunks = rgba.chunks_exact(16);
+    for c in &mut chunks {
+        let a = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let b = u64::from_le_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]);
+        h0 = (h0 ^ a).wrapping_mul(0x0100_0000_01b3);
+        h1 = (h1 ^ b).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    for &b in chunks.remainder() {
+        h0 = (h0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h0 ^ h1.rotate_left(31) ^ (rgba.len() as u64)
+}
+
+fn row_has_visible_pixel(row: &[u8]) -> bool {
+    let mut chunks = row.chunks_exact(8);
+    for c in &mut chunks {
+        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        if (w & 0xFF00_0000_FF00_0000) != 0 {
+            return true;
+        }
+    }
+    for px in chunks.remainder().chunks_exact(4) {
+        if px[3] != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Find the tight inclusive vertical row bounds `[y_min, y_max]` containing at least one pixel
+/// with non-zero alpha, or `None` if the slice is completely transparent.
+pub(crate) fn compute_active_y(w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32)> {
+    let row_bytes = (w as usize).checked_mul(4)?;
+    if row_bytes == 0 || h == 0 || rgba.len() < row_bytes * (h as usize) {
+        return None;
+    }
+    let mut y_min = None;
+    for y in 0..h as usize {
+        let off = y * row_bytes;
+        if row_has_visible_pixel(&rgba[off..off + row_bytes]) {
+            y_min = Some(y as u32);
+            break;
+        }
+    }
+    let y_min = y_min?;
+    let mut y_max = y_min;
+    for y in (y_min as usize..h as usize).rev() {
+        let off = y * row_bytes;
+        if row_has_visible_pixel(&rgba[off..off + row_bytes]) {
+            y_max = y as u32;
+            break;
+        }
+    }
+    Some((y_min, y_max))
+}
+
+/// Map tight texture-space row bounds `(y_min, y_max)` into the matching screen-space vertical
+/// UV band `[v0, v1]` for `HD2D_LAYER_BODY`, accounting for zoom, vertical tilt parallax, and
+/// optional shadow offset so GPU fillrate skips empty transparent bands cleanly.
+pub(crate) fn screen_v_band(
+    active_y: (u32, u32),
+    h: u32,
+    depth: f32,
+    tilt_y: f32,
+    shadow_off_y: f32,
+    is_hud: bool,
+) -> Option<(f32, f32)> {
+    if h == 0 {
+        return None;
+    }
+    let hf = h as f32;
+    let v_tex0 = ((active_y.0 as f32) - 2.0) / hf;
+    let v_tex1 = ((active_y.1 as f32) + 3.0) / hf;
+    let (v0, v1) = if is_hud {
+        (v_tex0, v_tex1)
+    } else {
+        let zoom = (1.0 - depth * 0.032).max(0.5);
+        let shift = tilt_y * (depth * 0.16) + shadow_off_y;
+        (
+            0.5 + (v_tex0 - 0.5 + shift) / zoom,
+            0.5 + (v_tex1 - 0.5 + shift) / zoom,
+        )
+    };
+    let v0 = v0.clamp(0.0, 1.0);
+    let v1 = v1.clamp(0.0, 1.0);
+    if v1 <= v0 + 1e-4 {
+        None
+    } else {
+        Some((v0, v1))
+    }
+}
+
 impl TexSlot {
-    fn upload(&mut self, w: u32, h: u32, rgba: &[u8], bilinear: bool) {
+    fn current_tex(&self) -> ffi::Texture2D {
+        self.tex[self.head]
+    }
+
+    fn prev_tex(&self) -> ffi::Texture2D {
+        if self.uploads >= 2 {
+            self.tex[(self.head + TEX_RING - 1) % TEX_RING]
+        } else {
+            self.tex[self.head]
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.tex[self.head].id != 0
+    }
+
+    fn upload(&mut self, w: u32, h: u32, rgba: &[u8], bilinear: bool, dedup: bool) {
         if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
             return;
         }
+        let fp = if dedup { Some(hash_rgba(rgba)) } else { None };
         unsafe {
-            if self.tex.id == 0 || self.w != w || self.h != h {
-                if self.tex.id != 0 {
-                    ffi::UnloadTexture(self.tex);
-                }
+            if self.tex[0].id == 0 || self.w != w || self.h != h {
+                self.unload();
                 let img = ffi::Image {
                     data: rgba.as_ptr() as *mut c_void,
                     width: w as i32,
@@ -87,35 +214,80 @@ impl TexSlot {
                     mipmaps: 1,
                     format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32,
                 };
-                self.tex = ffi::LoadTextureFromImage(img);
-                self.w = w;
-                self.h = h;
-                self.bilinear = !bilinear; // force filter set below
-            } else {
-                ffi::UpdateTexture(self.tex, rgba.as_ptr() as *const c_void);
-            }
-            if self.bilinear != bilinear && self.tex.id != 0 {
                 let filter = if bilinear {
                     ffi::TextureFilter::TEXTURE_FILTER_BILINEAR
                 } else {
                     ffi::TextureFilter::TEXTURE_FILTER_POINT
                 };
-                ffi::SetTextureFilter(self.tex, filter as i32);
-                ffi::SetTextureWrap(self.tex, ffi::TextureWrap::TEXTURE_WRAP_CLAMP as i32);
+                for slot in &mut self.tex {
+                    *slot = ffi::LoadTextureFromImage(img);
+                    if slot.id != 0 {
+                        ffi::SetTextureFilter(*slot, filter as i32);
+                        ffi::SetTextureWrap(*slot, ffi::TextureWrap::TEXTURE_WRAP_CLAMP as i32);
+                    }
+                }
+                self.w = w;
+                self.h = h;
+                self.head = 0;
+                self.uploads = 1;
                 self.bilinear = bilinear;
+                self.last_hash = fp;
+                return;
             }
+            if dedup && self.last_hash == fp {
+                self.set_bilinear(bilinear);
+                return;
+            }
+            self.head = (self.head + 1) % TEX_RING;
+            let dst = self.tex[self.head];
+            if dst.id != 0 {
+                ffi::UpdateTexture(dst, rgba.as_ptr() as *const c_void);
+            }
+            self.uploads = self.uploads.saturating_add(1);
+            self.last_hash = fp;
+            self.set_bilinear(bilinear);
+        }
+    }
+
+    fn set_bilinear(&mut self, bilinear: bool) {
+        if self.bilinear != bilinear {
+            let filter = if bilinear {
+                ffi::TextureFilter::TEXTURE_FILTER_BILINEAR
+            } else {
+                ffi::TextureFilter::TEXTURE_FILTER_POINT
+            };
+            unsafe {
+                for slot in &self.tex {
+                    if slot.id != 0 {
+                        ffi::SetTextureFilter(*slot, filter as i32);
+                    }
+                }
+            }
+            self.bilinear = bilinear;
         }
     }
 
     fn unload(&mut self) {
         unsafe {
-            if self.tex.id != 0 && ffi::IsWindowReady() {
-                ffi::UnloadTexture(self.tex);
+            if ffi::IsWindowReady() {
+                for slot in &mut self.tex {
+                    if slot.id != 0 {
+                        ffi::UnloadTexture(*slot);
+                        slot.id = 0;
+                    }
+                }
+            } else {
+                for slot in &mut self.tex {
+                    slot.id = 0;
+                }
             }
         }
-        self.tex.id = 0;
+        self.head = 0;
+        self.uploads = 0;
         self.w = 0;
         self.h = 0;
+        self.active_y = None;
+        self.last_hash = None;
     }
 }
 
@@ -139,8 +311,6 @@ pub struct RenderParams {
 pub struct StageRenderer {
     shaders: ShaderBank,
     cur_frame: TexSlot,
-    prev_frame: TexSlot,
-    prev_rgba: Vec<u8>,
     last_video_seq: u64,
     layer_slots: [TexSlot; MAX_LAYERS],
     last_layer_seq: u64,
@@ -161,8 +331,6 @@ impl StageRenderer {
         Self {
             shaders: ShaderBank::load(),
             cur_frame: TexSlot::default(),
-            prev_frame: TexSlot::default(),
-            prev_rgba: Vec::new(),
             last_video_seq: 0,
             layer_slots: std::array::from_fn(|_| TexSlot::default()),
             last_layer_seq: 0,
@@ -179,35 +347,46 @@ impl StageRenderer {
         self.tilt = (tx.clamp(-0.22, 0.22), ty.clamp(-0.15, 0.15));
     }
 
-    /// Upload any newly arrived 2D video frame and/or PPU layer slices to GPU textures.
-    /// Call before `BeginDrawing()` so Panfrost does not split render passes mid-frame.
+    /// Upload only the textures actually needed by the active render path (`L1` vs `L2 HD-2D`).
+    /// Call before `BeginDrawing()` so Panfrost never splits render passes mid-frame.
     pub fn upload(&mut self, video: &VideoFrame, layers: &LayerFrame, mode: DisplayModeId) {
-        if video.frame_seq != self.last_video_seq && video.width > 0 && video.height > 0 {
-            if self.prev_rgba.len() == video.rgba.len() {
-                self.prev_frame
-                    .upload(video.width, video.height, &self.prev_rgba, false);
-            } else {
-                self.prev_frame
-                    .upload(video.width, video.height, &video.rgba, false);
+        let want_hd2d = mode.is_hd2d() && !layers.fallback_2d && !layers.slices.is_empty();
+        if want_hd2d {
+            if layers.frame_seq != self.last_layer_seq {
+                for (i, slice) in layers.slices.iter().take(MAX_LAYERS).enumerate() {
+                    let w = slice.width as u32;
+                    let h = slice.height as u32;
+                    let bounds = if slice.kind == LayerKind::BgFar {
+                        if w > 0 && h > 0 { Some((0, h - 1)) } else { None }
+                    } else {
+                        compute_active_y(w, h, &slice.rgba)
+                    };
+                    self.layer_slots[i].active_y = bounds;
+                    if bounds.is_some() {
+                        // Hardware bilinear enables smooth 1-tap DOF on BgFar, softly feathered
+                        // 1-tap shadows, and anti-shimmer sharp-bilinear parallax on crisp layers.
+                        self.layer_slots[i].upload(w, h, &slice.rgba, true, true);
+                    }
+                }
+                for slot in self.layer_slots.iter_mut().skip(layers.slices.len().min(MAX_LAYERS)) {
+                    slot.active_y = None;
+                }
+                self.last_layer_seq = layers.frame_seq;
             }
-            self.cur_frame
-                .upload(video.width, video.height, &video.rgba, false);
-            self.prev_rgba.clear();
-            self.prev_rgba.extend_from_slice(&video.rgba);
-            self.last_video_seq = video.frame_seq;
-        }
-
-        if mode.is_hd2d() && !layers.fallback_2d && layers.frame_seq != self.last_layer_seq {
-            for (i, slice) in layers.slices.iter().take(MAX_LAYERS).enumerate() {
-                let bilinear = slice.kind == LayerKind::BgFar;
-                self.layer_slots[i].upload(
-                    slice.width as u32,
-                    slice.height as u32,
-                    &slice.rgba,
-                    bilinear,
-                );
+        } else {
+            // SharpPixel & LightCrt sample through hardware bilinear (anti-shimmer sharp-bilinear
+            // and curved scanlines); LCD dot-matrix shaders keep crisp point sampling.
+            let bilinear = matches!(
+                mode,
+                DisplayModeId::SharpPixel | DisplayModeId::LightCrt
+            ) || mode.is_hd2d();
+            if video.frame_seq != self.last_video_seq && video.width > 0 && video.height > 0 {
+                self.cur_frame
+                    .upload(video.width, video.height, &video.rgba, bilinear, false);
+                self.last_video_seq = video.frame_seq;
+            } else if self.cur_frame.is_ready() {
+                self.cur_frame.set_bilinear(bilinear);
             }
-            self.last_layer_seq = layers.frame_seq;
         }
     }
 
@@ -273,12 +452,14 @@ impl StageRenderer {
 
         if can_hd2d {
             self.draw_hd2d(layers, dst, params);
-        } else if self.cur_frame.tex.id != 0 {
+        } else if self.cur_frame.is_ready() {
             self.draw_l1(video, dst, params);
         }
     }
 
     fn draw_l1(&mut self, video: &VideoFrame, dst: ffi::Rectangle, params: RenderParams) {
+        let cur_tex = self.cur_frame.current_tex();
+        let prev_tex = self.cur_frame.prev_tex();
         let src = ffi::Rectangle {
             x: 0.0,
             y: 0.0,
@@ -290,12 +471,14 @@ impl StageRenderer {
         let src_sz = [video.width.max(1) as f32, video.height.max(1) as f32];
         let dst_sz = [dst.width.max(1.0), dst.height.max(1.0)];
 
+        // Opaque full-frame quad: disable color blending to halve Mali-G31 ROP bandwidth.
+        unsafe { ffi::rlDisableColorBlend() };
         match params.mode {
             DisplayModeId::LightCrt if self.shaders.crt.id != 0 => unsafe {
                 set_vec2(self.shaders.crt, self.shaders.crt_src_size, src_sz);
                 set_vec2(self.shaders.crt, self.shaders.crt_dst_size, dst_sz);
                 ffi::BeginShaderMode(self.shaders.crt);
-                ffi::DrawTexturePro(self.cur_frame.tex, src, dst, origin, 0.0, white);
+                ffi::DrawTexturePro(cur_tex, src, dst, origin, 0.0, white);
                 ffi::EndShaderMode();
             },
             DisplayModeId::GbMicroRelief if self.shaders.gb_glass.id != 0 => unsafe {
@@ -316,14 +499,14 @@ impl StageRenderer {
                     if params.gb_is_dmg { 1.0 } else { 0.0 },
                 );
                 ffi::BeginShaderMode(self.shaders.gb_glass);
-                if self.prev_frame.tex.id != 0 && self.shaders.gb_prev_tex >= 0 {
+                if prev_tex.id != 0 && self.shaders.gb_prev_tex >= 0 {
                     ffi::SetShaderValueTexture(
                         self.shaders.gb_glass,
                         self.shaders.gb_prev_tex,
-                        self.prev_frame.tex,
+                        prev_tex,
                     );
                 }
-                ffi::DrawTexturePro(self.cur_frame.tex, src, dst, origin, 0.0, white);
+                ffi::DrawTexturePro(cur_tex, src, dst, origin, 0.0, white);
                 ffi::EndShaderMode();
             },
             DisplayModeId::GbaLcd if self.shaders.gba_lcd.id != 0 => unsafe {
@@ -331,20 +514,33 @@ impl StageRenderer {
                 let ghost = if params.lcd_ghosting { 0.34f32 } else { 0.0f32 };
                 set_f32(self.shaders.gba_lcd, self.shaders.gba_ghost_mix, ghost);
                 ffi::BeginShaderMode(self.shaders.gba_lcd);
-                if self.prev_frame.tex.id != 0 && self.shaders.gba_prev_tex >= 0 {
+                if prev_tex.id != 0 && self.shaders.gba_prev_tex >= 0 {
                     ffi::SetShaderValueTexture(
                         self.shaders.gba_lcd,
                         self.shaders.gba_prev_tex,
-                        self.prev_frame.tex,
+                        prev_tex,
                     );
                 }
-                ffi::DrawTexturePro(self.cur_frame.tex, src, dst, origin, 0.0, white);
+                ffi::DrawTexturePro(cur_tex, src, dst, origin, 0.0, white);
                 ffi::EndShaderMode();
             },
             _ => unsafe {
-                // Sharp Pixel (and automatic fallback for HD-2D Mode 7 frames)
-                ffi::DrawTexturePro(self.cur_frame.tex, src, dst, origin, 0.0, white);
+                // Sharp Pixel (and automatic fallback for HD-2D Mode 7 frames):
+                // anti-shimmer sharp-bilinear keeps pixels razor-crisp with zero scroll shimmer.
+                if self.shaders.sharp.id != 0 {
+                    set_vec2(self.shaders.sharp, self.shaders.sharp_src_size, src_sz);
+                    set_vec2(self.shaders.sharp, self.shaders.sharp_dst_size, dst_sz);
+                    ffi::BeginShaderMode(self.shaders.sharp);
+                    ffi::DrawTexturePro(cur_tex, src, dst, origin, 0.0, white);
+                    ffi::EndShaderMode();
+                } else {
+                    ffi::DrawTexturePro(cur_tex, src, dst, origin, 0.0, white);
+                }
             },
+        }
+        unsafe {
+            ffi::rlDrawRenderBatchActive();
+            ffi::rlEnableColorBlend();
         }
         self.last_draw_calls = 1;
     }
@@ -361,6 +557,7 @@ impl StageRenderer {
         };
 
         // Clip strictly to the game viewport so tilted layers never spill into bezel.
+        let dst_sz = [dst.width.max(1.0), dst.height.max(1.0)];
         unsafe {
             ffi::BeginScissorMode(
                 dst.x as i32,
@@ -368,6 +565,7 @@ impl StageRenderer {
                 dst.width as i32,
                 dst.height as i32,
             );
+            set_vec2(sh, self.shaders.hd2d_dst_size, dst_sz);
             set_vec2(sh, self.shaders.hd2d_tilt, [self.tilt.0, self.tilt.1]);
             set_f32(sh, self.shaders.hd2d_color_mode, color_mode);
             if params.core == CoreId::Gambatte && params.gb_is_dmg {
@@ -384,7 +582,7 @@ impl StageRenderer {
             .iter()
             .take(MAX_LAYERS)
             .enumerate()
-            .filter(|(i, _)| self.layer_slots[*i].tex.id != 0)
+            .filter(|(i, _)| self.layer_slots[*i].is_ready() && self.layer_slots[*i].active_y.is_some())
             .count();
         let planned_shadows = plan_hd2d_shadows(
             &layers.slices[..layers.slices.len().min(MAX_LAYERS)],
@@ -395,47 +593,88 @@ impl StageRenderer {
         let mut draws = 0u32;
         for (i, slice) in layers.slices.iter().take(MAX_LAYERS).enumerate() {
             let slot = &self.layer_slots[i];
-            if slot.tex.id == 0 {
+            let Some(active_y) = slot.active_y else {
+                continue;
+            };
+            if !slot.is_ready() {
                 continue;
             }
-            let src = ffi::Rectangle {
-                x: 0.0,
-                y: 0.0,
-                width: slot.w as f32,
-                height: slot.h as f32,
-            };
+            let tex = slot.current_tex();
             let src_sz = [slot.w.max(1) as f32, slot.h.max(1) as f32];
             let z = slice.depth_hint * depth_mul;
+            let is_hud = slice.kind == LayerKind::Hud;
 
             unsafe {
                 set_vec2(sh, self.shaders.hd2d_src_size, src_sz);
                 set_f32(sh, self.shaders.hd2d_depth, z);
 
-                // Pass A: Soft cast shadow onto lower layers within the 8-draw-call budget.
+                // Pass A: Cast shadow onto lower layers within the 8-draw-call budget.
                 if planned_shadows[i] && remaining_shadows > 0 {
                     let spread = (0.010 + z.max(0.0) * 0.016).min(0.028);
                     let shadow_uv = [
                         self.light_dir.0 * spread,
                         self.light_dir.1 * spread,
                     ];
-                    set_vec2(sh, self.shaders.hd2d_shadow_offset, shadow_uv);
-                    set_f32(sh, self.shaders.hd2d_pass_mode, 1.0);
-                    ffi::DrawTexturePro(slot.tex, src, dst, origin, 0.0, white);
-                    ffi::rlDrawRenderBatchActive();
-                    draws += 1;
-                    remaining_shadows -= 1;
+                    if let Some((v0, v1)) =
+                        screen_v_band(active_y, slot.h, z, self.tilt.1, shadow_uv[1], false)
+                    {
+                        let src_sub = ffi::Rectangle {
+                            x: 0.0,
+                            y: v0 * (slot.h as f32),
+                            width: slot.w as f32,
+                            height: (v1 - v0) * (slot.h as f32),
+                        };
+                        let dst_sub = ffi::Rectangle {
+                            x: dst.x,
+                            y: dst.y + v0 * dst.height,
+                            width: dst.width,
+                            height: (v1 - v0) * dst.height,
+                        };
+                        set_vec2(sh, self.shaders.hd2d_shadow_offset, shadow_uv);
+                        set_f32(sh, self.shaders.hd2d_pass_mode, 1.0);
+                        ffi::DrawTexturePro(tex, src_sub, dst_sub, origin, 0.0, white);
+                        ffi::rlDrawRenderBatchActive();
+                        draws += 1;
+                        remaining_shadows -= 1;
+                    }
                 }
 
-                // Pass B: The layer itself.
+                // Pass B: The layer itself (opaque BgFar skips blending to save ROP bandwidth;
+                // sparse layers draw only their active vertical screen band to save fillrate).
                 let pass_mode = match slice.kind {
                     LayerKind::BgFar => 0.0f32,
                     LayerKind::Hud => 3.0f32,
                     _ => 2.0f32,
                 };
-                set_f32(sh, self.shaders.hd2d_pass_mode, pass_mode);
-                ffi::DrawTexturePro(slot.tex, src, dst, origin, 0.0, white);
-                ffi::rlDrawRenderBatchActive();
-                draws += 1;
+                let band = if slice.kind == LayerKind::BgFar {
+                    Some((0.0f32, 1.0f32))
+                } else {
+                    screen_v_band(active_y, slot.h, z, self.tilt.1, 0.0, is_hud)
+                };
+                if let Some((v0, v1)) = band {
+                    let src_sub = ffi::Rectangle {
+                        x: 0.0,
+                        y: v0 * (slot.h as f32),
+                        width: slot.w as f32,
+                        height: (v1 - v0) * (slot.h as f32),
+                    };
+                    let dst_sub = ffi::Rectangle {
+                        x: dst.x,
+                        y: dst.y + v0 * dst.height,
+                        width: dst.width,
+                        height: (v1 - v0) * dst.height,
+                    };
+                    if slice.kind == LayerKind::BgFar {
+                        ffi::rlDisableColorBlend();
+                    }
+                    set_f32(sh, self.shaders.hd2d_pass_mode, pass_mode);
+                    ffi::DrawTexturePro(tex, src_sub, dst_sub, origin, 0.0, white);
+                    ffi::rlDrawRenderBatchActive();
+                    if slice.kind == LayerKind::BgFar {
+                        ffi::rlEnableColorBlend();
+                    }
+                    draws += 1;
+                }
             }
         }
         debug_assert!(draws as usize <= MAX_HD2D_DRAW_CALLS);
@@ -490,7 +729,6 @@ unsafe fn set_vec4(sh: ffi::Shader, loc: i32, v: [f32; 4]) {
 impl Drop for StageRenderer {
     fn drop(&mut self) {
         self.cur_frame.unload();
-        self.prev_frame.unload();
         for s in &mut self.layer_slots {
             s.unload();
         }
@@ -532,5 +770,25 @@ mod tests {
         assert!(shadows[4], "SprFront should retain cast shadow");
         assert!(shadows[3], "BgNear should retain cast shadow");
         assert!(!shadows[2], "BgMid shadow must be budgeted away in 6-layer scenes");
+    }
+
+    #[test]
+    fn compute_active_y_detects_empty_and_tight_bands() {
+        let mut rgba = vec![0u8; 16 * 20 * 4];
+        assert_eq!(compute_active_y(16, 20, &rgba), None);
+        // Paint one pixel on row 3 and one on row 12.
+        rgba[(3 * 16 + 7) * 4 + 3] = 255;
+        rgba[(12 * 16 + 0) * 4 + 3] = 128;
+        assert_eq!(compute_active_y(16, 20, &rgba), Some((3, 12)));
+    }
+
+    #[test]
+    fn screen_v_band_covers_projected_layer_and_shadow() {
+        let band = screen_v_band((100, 120), 240, 0.5, 0.08, 0.015, false).unwrap();
+        // Verify inverse of projectLayerUv(v) - shadow_off_y encloses [100/240, 121/240].
+        let zoom = 1.0 - 0.5 * 0.032;
+        let project = |v: f32| (v - 0.5) * zoom - 0.08 * (0.5 * 0.16) + 0.5 - 0.015;
+        assert!(project(band.0) <= 100.0 / 240.0 + 1e-4);
+        assert!(project(band.1) >= 121.0 / 240.0 - 1e-4);
     }
 }

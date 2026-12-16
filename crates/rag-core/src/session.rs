@@ -146,6 +146,7 @@ pub struct EmulatorSession {
     pub session_start_unix: u64,
     /// Active speed multiplier (`0.25..=4.0`). `1.0` = normal, `< 1.0` = Bullet Time, `> 1.0` = Fast Forward.
     pub active_speed: f32,
+    audio_rate_nudge: f64,
     pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
@@ -311,6 +312,7 @@ impl EmulatorSession {
             frame_count: 0,
             session_start_unix: now_unix(),
             active_speed: 1.0,
+            audio_rate_nudge: 1.0,
             pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
@@ -361,9 +363,30 @@ impl EmulatorSession {
         }
     }
 
+    /// Adjust core audio resampling ratio gently (`0.975..=1.025`) for Dynamic Rate Control,
+    /// keeping 48 kHz output permanently synchronized to a 60.00 Hz VSync display without clicks.
+    pub fn set_audio_rate_nudge(&mut self, factor: f64) {
+        if factor.is_finite() {
+            self.audio_rate_nudge = factor.clamp(0.975, 1.025);
+        }
+    }
+
     /// Step the emulator for one host render tick covering `dt_secs` elapsed seconds.
     /// Produces updated `self.video`, `self.layers`, and 48 kHz stereo PCM in `self.audio_out`.
     pub fn step_display_tick(&mut self, dt_secs: f64, joypad_bits: u16, speed: f32) {
+        self.step_display_tick_ex(dt_secs, joypad_bits, speed, false);
+    }
+
+    /// Like `step_display_tick`, with optional 1:1 VSync frame lock (`lock_one_step = true`)
+    /// when running at 1.0× speed on a matching ~60 Hz hardware display so animation has zero
+    /// 0-frame/2-frame pacing judder.
+    pub fn step_display_tick_ex(
+        &mut self,
+        dt_secs: f64,
+        joypad_bits: u16,
+        speed: f32,
+        lock_one_step: bool,
+    ) {
         self.audio_out.clear();
         self.active_speed = speed.clamp(0.25, 4.0);
         self.core.set_layers_enabled(self.config.display_mode.is_hd2d());
@@ -377,11 +400,13 @@ impl EmulatorSession {
             PlayMode::Live => {}
         }
 
-        // Schedule emulated frames from wall elapsed time × core FPS × speed multiplier,
-        // independently of display refresh rate (60/120/144 Hz) and PAL/NTSC timing.
-        let steps = self
-            .pacer
-            .advance(dt_secs, f64::from(self.fps()), f64::from(self.active_speed));
+        let steps = if lock_one_step && (self.active_speed - 1.0).abs() < 0.02 {
+            self.pacer.reset();
+            1
+        } else {
+            self.pacer
+                .advance(dt_secs, f64::from(self.fps()), f64::from(self.active_speed))
+        };
 
         if steps > 0 {
             self.core.clear_audio();
@@ -390,8 +415,13 @@ impl EmulatorSession {
                 let will_capture = self.config.rewind_enabled && self.rewind.will_capture_next();
                 let suppress_video = !is_last && !will_capture;
                 let allow_run_ahead = steps == 1 && is_last;
+                let skip_2d = self.config.display_mode.is_hd2d()
+                    && !will_capture
+                    && self.video.width > 0;
+                self.core.set_skip_2d_when_layers(skip_2d);
                 self.step_live_frame(joypad_bits, suppress_video, allow_run_ahead);
             }
+            self.core.set_skip_2d_when_layers(false);
             self.collect_av(self.active_speed);
         }
 
@@ -489,7 +519,7 @@ impl EmulatorSession {
     fn collect_av(&mut self, speed: f32) {
         let in_rate = self.core.av_info.timing.sample_rate;
         if in_rate >= 8000.0 {
-            self.resampler.set_in_rate(in_rate);
+            self.resampler.set_in_rate(in_rate * self.audio_rate_nudge);
         }
         self.core.copy_video_frame(&mut self.video);
         self.core.copy_layer_frame(&mut self.layers);

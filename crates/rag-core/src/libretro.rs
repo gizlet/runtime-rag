@@ -226,7 +226,9 @@ struct CallbackState {
     audio: Vec<i16>,
     input_bits: [u16; 2],
     layers: LayerFrame,
+    layer_buf_pool: Vec<Vec<u8>>,
     layers_requested: bool,
+    skip_2d_when_layers: bool,
     suppress_video: bool,
     suppress_audio: bool,
     rumble: RumbleState,
@@ -247,7 +249,9 @@ impl Default for CallbackState {
             audio: Vec::with_capacity(4096),
             input_bits: [0; 2],
             layers: LayerFrame::default(),
+            layer_buf_pool: Vec::with_capacity(8),
             layers_requested: false,
+            skip_2d_when_layers: false,
             suppress_video: false,
             suppress_audio: false,
             rumble: RumbleState::default(),
@@ -278,7 +282,12 @@ unsafe extern "C" fn on_gizlet_layers(
         }
         st.layers.frame_seq = st.layers.frame_seq.wrapping_add(1);
         st.layers.fallback_2d = fallback_2d_hint != 0;
-        st.layers.slices.clear();
+        let drained: Vec<LayerSlice> = st.layers.slices.drain(..).collect();
+        for s in drained {
+            if st.layer_buf_pool.len() < 12 {
+                st.layer_buf_pool.push(s.rgba);
+            }
+        }
         if fallback_2d_hint != 0 || slices.is_null() || slice_count == 0 {
             return;
         }
@@ -294,11 +303,19 @@ unsafe extern "C" fn on_gizlet_layers(
             let w = raw.width as usize;
             let h = raw.height as usize;
             let stride = (raw.stride_px as usize).max(w);
-            let mut out = vec![0u8; w * h * 4];
-            for y in 0..h {
-                let row_ptr = unsafe { raw.rgba.add(y * stride) };
-                let row_bytes = unsafe { std::slice::from_raw_parts(row_ptr as *const u8, w * 4) };
-                out[y * w * 4..(y + 1) * w * 4].copy_from_slice(row_bytes);
+            let byte_len = w * h * 4;
+            let mut out = st.layer_buf_pool.pop().unwrap_or_default();
+            out.clear();
+            if stride == w {
+                let all_bytes = unsafe { std::slice::from_raw_parts(raw.rgba as *const u8, byte_len) };
+                out.extend_from_slice(all_bytes);
+            } else {
+                out.reserve(byte_len);
+                for y in 0..h {
+                    let row_ptr = unsafe { raw.rgba.add(y * stride) };
+                    let row_bytes = unsafe { std::slice::from_raw_parts(row_ptr as *const u8, w * 4) };
+                    out.extend_from_slice(row_bytes);
+                }
             }
             st.layers.slices.push(LayerSlice {
                 kind,
@@ -476,6 +493,16 @@ unsafe extern "C" fn on_video_refresh(
     CB_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
         if st.suppress_video {
+            return;
+        }
+        // In HD-2D mode when layers already succeeded and no 2D thumbnail is needed this frame,
+        // skip the redundant 245 KiB XRGB/RGB565 -> RGBA conversion (massive DDR3 win on RK3326).
+        if st.skip_2d_when_layers
+            && st.layers_requested
+            && !st.layers.fallback_2d
+            && !st.layers.slices.is_empty()
+            && st.video.width > 0
+        {
             return;
         }
         let w = width as usize;
@@ -989,31 +1016,36 @@ impl LibretroCore {
         }
     }
 
+    pub fn set_skip_2d_when_layers(&self, skip: bool) {
+        CB_STATE.with(|cell| {
+            cell.borrow_mut().skip_2d_when_layers = skip;
+        });
+    }
+
     pub fn copy_video_frame(&self, dst: &mut VideoFrame) -> bool {
         CB_STATE.with(|cell| {
-            let st = cell.borrow();
+            let mut st = cell.borrow_mut();
             if st.video.frame_seq == dst.frame_seq || st.video.rgba.is_empty() {
                 return false;
             }
             dst.width = st.video.width;
             dst.height = st.video.height;
             dst.frame_seq = st.video.frame_seq;
-            dst.rgba.clear();
-            dst.rgba.extend_from_slice(&st.video.rgba);
+            std::mem::swap(&mut dst.rgba, &mut st.video.rgba);
             true
         })
     }
 
     pub fn copy_layer_frame(&self, dst: &mut LayerFrame) -> bool {
         CB_STATE.with(|cell| {
-            let st = cell.borrow();
+            let mut st = cell.borrow_mut();
             if st.layers.frame_seq == dst.frame_seq {
                 return false;
             }
             dst.frame_seq = st.layers.frame_seq;
             dst.fallback_2d = st.layers.fallback_2d;
-            dst.slices.clear();
-            dst.slices.extend(st.layers.slices.iter().cloned());
+            // O(1) zero-copy swap: old dst slices return to st.layers to be recycled on next frame!
+            std::mem::swap(&mut dst.slices, &mut st.layers.slices);
             true
         })
     }
@@ -1049,5 +1081,60 @@ impl Drop for LibretroCore {
         if let Some(tf) = self.temp_rom_file.take() {
             let _ = std::fs::remove_file(tf);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_2d_when_layers_still_updates_layers_every_frame() {
+        CB_STATE.with(|cell| {
+            *cell.borrow_mut() = CallbackState::default();
+            let mut st = cell.borrow_mut();
+            st.pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
+            st.layers_requested = true;
+            st.skip_2d_when_layers = true;
+            st.video.width = 4;
+            st.video.height = 4;
+            st.video.rgba = vec![255; 4 * 4 * 4];
+            st.video.frame_seq = 1;
+        });
+
+        let px = [0xFFFF_FFFFu32; 16];
+        let raw_slice = GizletLayerSliceRaw {
+            kind: 0,
+            rgba: px.as_ptr(),
+            width: 4,
+            height: 4,
+            stride_px: 4,
+            depth_hint: -0.6,
+            cast_shadow: 0,
+        };
+        let video_buf = [0x00FF_0000u32; 16];
+
+        for expected_seq in 1..=5u64 {
+            unsafe {
+                on_gizlet_layers(&raw_slice, 1, 0);
+                on_video_refresh(video_buf.as_ptr() as *const c_void, 4, 4, 4 * 4);
+            }
+            CB_STATE.with(|cell| {
+                let st = cell.borrow();
+                assert_eq!(st.layers.frame_seq, expected_seq, "layers must update every frame");
+                assert_eq!(st.video.frame_seq, 1, "2D video conversion should be skipped while layers are active");
+            });
+        }
+
+        // On 2D fallback (e.g. Mode 7), 2D video conversion must resume immediately.
+        unsafe {
+            on_gizlet_layers(std::ptr::null(), 0, 1);
+            on_video_refresh(video_buf.as_ptr() as *const c_void, 4, 4, 4 * 4);
+        }
+        CB_STATE.with(|cell| {
+            let st = cell.borrow();
+            assert!(st.layers.fallback_2d);
+            assert_eq!(st.video.frame_seq, 2, "2D video conversion must run on fallback_2d");
+        });
     }
 }

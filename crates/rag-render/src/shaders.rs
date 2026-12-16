@@ -65,6 +65,29 @@ fn compile_frag(body: &str) -> ffi::Shader {
     unsafe { ffi::LoadShaderFromMemory(std::ptr::null(), cstr.as_ptr()) }
 }
 
+/// L1 Anti-Shimmer Sharp-Bilinear shader:
+/// Keeps source pixels razor-sharp at every integer scale (2x, 3x, 4x) and adds a clean
+/// 1-screen-pixel anti-aliased edge transition at non-integer scales (e.g. 256x240 -> 640x480)
+/// to eliminate brick-width shimmering during horizontal/vertical scrolling. Single bilinear tap!
+const SHARP_BODY: &str = r#"
+uniform sampler2D texture0;
+uniform vec4 colDiffuse;
+uniform vec2 uSrcSize;
+uniform vec2 uDstSize;
+
+void main() {
+    vec2 src = max(uSrcSize, vec2(1.0));
+    vec2 texel = fragTexCoord * src;
+    vec2 scale = max(uDstSize / src, vec2(1.0));
+    vec2 p = texel - 0.5;
+    vec2 fl = floor(p);
+    vec2 fr = p - fl;
+    vec2 w = clamp((fr - 0.5) * scale + 0.5, 0.0, 1.0);
+    vec2 uv = (fl + w + 0.5) / src;
+    OUT_COLOR = TEX(texture0, uv) * colDiffuse * fragColor;
+}
+"#;
+
 /// L1 Light CRT shader: subtle barrel curve, scanlines locked to source height,
 /// gentle phosphor bloom halo, aperture micro-mask, and warm corner vignette.
 const CRT_BODY: &str = r#"
@@ -106,10 +129,10 @@ void main() {
     float grille = sin(fragTexCoord.x * uDstSize.x * 3.14159265);
     col *= (0.965 + 0.035 * grille);
 
-    // Warm edge vignette + rounded corner fade
+    // Warm edge vignette + rounded corner fade (fast sqrt instead of pow on Mali-G31)
     vec2 edge = uv * (1.0 - uv);
-    float vig = clamp(pow(max(edge.x * edge.y * 18.0, 1e-5), 0.22), 0.0, 1.0);
-    col *= mix(0.68, 1.06, vig);
+    float vig = sqrt(clamp(edge.x * edge.y * 18.0, 0.0, 1.0));
+    col *= mix(0.70, 1.05, vig);
 
     OUT_COLOR = vec4(col, 1.0) * colDiffuse * fragColor;
 }
@@ -224,16 +247,17 @@ void main() {
 "#;
 
 /// L2 HD-2D Layered Diorama Stage shader (single shader handling all passes:
-/// - `uPassMode == 0`: Background Far layer (subtle 5-tap DOF soft focus + warm atmospheric vignette)
-/// - `uPassMode == 1`: Cast Shadow pass (4-tap soft dark shadow offset along `uShadowOffset`)
-/// - `uPassMode == 2`: Foreground / Midground / Sprite layer (crisp pixel sampling + subtle light pop + perspective tilt)
-/// - `uPassMode == 3`: Flat Locked HUD layer (zero tilt, zero blur, razor-sharp screen plane)
+/// - `uPassMode == 0`: Background Far layer (hardware bilinear DOF soft focus + warm atmospheric vignette)
+/// - `uPassMode == 1`: Cast Shadow pass (soft hardware-bilinear single-tap drop shadow along `uShadowOffset`)
+/// - `uPassMode == 2`: Foreground / Midground / Sprite layer (anti-shimmer sharp-bilinear + smooth Z parallax + light pop)
+/// - `uPassMode == 3`: Flat Locked HUD layer (zero parallax, razor-sharp screen plane)
 /// ).
 const HD2D_LAYER_BODY: &str = r#"
 uniform sampler2D texture0;
 uniform vec4 colDiffuse;
 uniform vec2 uSrcSize;
-uniform vec2 uTilt;         // (tiltX, tiltY) camera parallax + subtle perspective
+uniform vec2 uDstSize;
+uniform vec2 uTilt;         // (tiltX, tiltY) camera parallax offset
 uniform vec2 uShadowOffset; // UV offset for soft cast shadow
 uniform float uDepth;       // Signed Z depth in [-1.0, +1.0]
 uniform float uPassMode;    // 0=BG_FAR+DOF, 1=Shadow, 2=Sharp Layer, 3=Flat HUD
@@ -261,42 +285,45 @@ vec3 gbaCorrect(vec3 c) {
     return pow(clamp(corr, 0.0, 1.0), vec3(1.0 / 2.12));
 }
 
-// Project UV with gentle diorama perspective + depth-proportional parallax shift.
+// Project UV with crisp orthographic Z-depth zoom and smooth sub-pixel parallax shift.
+// Avoids trapezoidal keystone skew so straight pixel-art horizons and bricks never stair-step.
 vec2 projectLayerUv(vec2 uv) {
     if (uPassMode > 2.5) {
         return uv; // Flat HUD locked to screen plane!
     }
     vec2 centered = uv - 0.5;
-    // Subtle diorama keystone tilt (top recedes slightly, bottom slightly closer)
-    float persp = 1.0 + centered.y * (0.045 + uTilt.y * 0.18) + centered.x * (uTilt.x * 0.18);
     // Depth zoom: nearer layers slightly larger, far layers slightly pulled back
     float zoom = 1.0 - uDepth * 0.032;
-    vec2 p = centered * persp * zoom;
-    // Parallax shift driven by camera tilt * layer Z depth
+    vec2 p = centered * zoom;
+    // Smooth parallax shift driven by camera tilt * layer Z depth
     p -= uTilt * (uDepth * 0.16);
     return p + 0.5;
 }
 
+vec2 sharpUv(vec2 uv, vec2 srcSize, vec2 dstSize) {
+    vec2 src = max(srcSize, vec2(1.0));
+    vec2 texel = uv * src;
+    vec2 scale = max(dstSize / src, vec2(1.0));
+    vec2 p = texel - 0.5;
+    vec2 fl = floor(p);
+    vec2 fr = p - fl;
+    vec2 w = clamp((fr - 0.5) * scale + 0.5, 0.0, 1.0);
+    return (fl + w + 0.5) / src;
+}
+
 void main() {
     vec2 uv = projectLayerUv(fragTexCoord);
-    vec2 px = 1.0 / max(uSrcSize, vec2(1.0));
 
     if (uPassMode > 0.5 && uPassMode < 1.5) {
-        // Soft drop shadow pass
+        // Single-tap softly feathered drop shadow via hardware bilinear filtering
         vec2 suv = uv - uShadowOffset;
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
             discard;
         }
-        // Only solid/mostly-opaque pixels cast drop shadows (translucent fog/sunbeams do not!)
-        float a = 0.0;
-        a += smoothstep(0.65, 0.90, TEX(texture0, suv).a) * 0.40;
-        a += smoothstep(0.65, 0.90, TEX(texture0, suv + vec2(px.x, 0.0)).a) * 0.15;
-        a += smoothstep(0.65, 0.90, TEX(texture0, suv - vec2(px.x, 0.0)).a) * 0.15;
-        a += smoothstep(0.65, 0.90, TEX(texture0, suv + vec2(0.0, px.y)).a) * 0.15;
-        a += smoothstep(0.65, 0.90, TEX(texture0, suv - vec2(0.0, px.y)).a) * 0.15;
+        float a = smoothstep(0.32, 0.88, TEX(texture0, suv).a);
         if (a < 0.02) discard;
         // Soft warm-indigo diorama shadow
-        OUT_COLOR = vec4(0.03, 0.04, 0.09, a * 0.44);
+        OUT_COLOR = vec4(0.03, 0.04, 0.09, a * 0.40);
         return;
     }
 
@@ -311,27 +338,29 @@ void main() {
 
     vec4 texel;
     if (uPassMode < 0.5) {
-        // Far BG with subtle depth-of-field blur & gentle atmospheric darkening
-        vec4 c0 = TEX(texture0, uv);
-        vec4 c1 = TEX(texture0, clamp(uv + vec2(px.x * 1.1, 0.0), 0.0, 1.0));
-        vec4 c2 = TEX(texture0, clamp(uv - vec2(px.x * 1.1, 0.0), 0.0, 1.0));
-        vec4 c3 = TEX(texture0, clamp(uv + vec2(0.0, px.y * 1.1), 0.0, 1.0));
-        vec4 c4 = TEX(texture0, clamp(uv - vec2(0.0, px.y * 1.1), 0.0, 1.0));
-        texel = c0 * 0.40 + (c1 + c2 + c3 + c4) * 0.15;
+        // Far BG uses hardware bilinear texture filtering for free DOF softening (1 tap vs 5 taps)
+        texel = TEX(texture0, uv);
         if (uColorMode > 1.5) {
             texel.rgb = mapDmgHd2d(texel.rgb);
         } else if (uColorMode > 0.5) {
             texel.rgb = gbaCorrect(texel.rgb);
         }
         texel.rgb *= 0.92;
-        // Subtle theatrical vignette baked smoothly AFTER palette mapping (no shade banding!)
+        // Fast theatrical vignette baked smoothly AFTER palette mapping (no pow() on Mali-G31)
         vec2 edge = fragTexCoord * (1.0 - fragTexCoord);
-        float vig = clamp(pow(max(edge.x * edge.y * 16.0, 1e-5), 0.20), 0.0, 1.0);
-        texel.rgb *= mix(0.80, 1.02, vig);
+        float vig = sqrt(clamp(edge.x * edge.y * 16.0, 0.0, 1.0));
+        texel.rgb *= mix(0.82, 1.02, vig);
         texel.a = 1.0;
     } else {
-        texel = TEX(texture0, uv);
-        if (texel.a < 0.05) discard;
+        vec2 suv = sharpUv(uv, uSrcSize, uDstSize);
+        texel = TEX(texture0, suv);
+        if (texel.a < 0.04) discard;
+        // NES & GB/GBC layers store opaque pixels (a=1) and transparent (0,0,0,0),
+        // which is exact premultiplied alpha; un-premultiply edge blends to avoid dark fringes.
+        // GBA layers may carry non-premultiplied semi-transparent alpha, so skip un-premultiply there.
+        if ((uColorMode < 0.5 || uColorMode > 1.5) && texel.a < 0.995) {
+            texel.rgb /= texel.a;
+        }
         if (uColorMode > 1.5) {
             texel.rgb = mapDmgHd2d(texel.rgb);
         } else if (uColorMode > 0.5) {
@@ -348,6 +377,10 @@ void main() {
 "#;
 
 pub struct ShaderBank {
+    pub sharp: ffi::Shader,
+    pub sharp_src_size: i32,
+    pub sharp_dst_size: i32,
+
     pub crt: ffi::Shader,
     pub crt_src_size: i32,
     pub crt_dst_size: i32,
@@ -366,6 +399,7 @@ pub struct ShaderBank {
 
     pub hd2d: ffi::Shader,
     pub hd2d_src_size: i32,
+    pub hd2d_dst_size: i32,
     pub hd2d_tilt: i32,
     pub hd2d_shadow_offset: i32,
     pub hd2d_depth: i32,
@@ -376,6 +410,7 @@ pub struct ShaderBank {
 
 impl ShaderBank {
     pub fn load() -> Self {
+        let sharp = compile_frag(SHARP_BODY);
         let crt = compile_frag(CRT_BODY);
         let gb_glass = compile_frag(GB_GLASS_BODY);
         let gba_lcd = compile_frag(GBA_LCD_BODY);
@@ -383,6 +418,10 @@ impl ShaderBank {
 
         unsafe {
             Self {
+                sharp,
+                sharp_src_size: loc(sharp, c"uSrcSize"),
+                sharp_dst_size: loc(sharp, c"uDstSize"),
+
                 crt,
                 crt_src_size: loc(crt, c"uSrcSize"),
                 crt_dst_size: loc(crt, c"uDstSize"),
@@ -406,6 +445,7 @@ impl ShaderBank {
 
                 hd2d,
                 hd2d_src_size: loc(hd2d, c"uSrcSize"),
+                hd2d_dst_size: loc(hd2d, c"uDstSize"),
                 hd2d_tilt: loc(hd2d, c"uTilt"),
                 hd2d_shadow_offset: loc(hd2d, c"uShadowOffset"),
                 hd2d_depth: loc(hd2d, c"uDepth"),
@@ -434,8 +474,9 @@ impl Drop for ShaderBank {
     fn drop(&mut self) {
         unsafe {
             if ffi::IsWindowReady() {
-                for sh in [self.crt, self.gb_glass, self.gba_lcd, self.hd2d] {
-                    if sh.id != 0 {
+                let default_id = ffi::rlGetShaderIdDefault();
+                for sh in [self.sharp, self.crt, self.gb_glass, self.gba_lcd, self.hd2d] {
+                    if sh.id != 0 && sh.id != default_id {
                         ffi::UnloadShader(sh);
                     }
                 }
