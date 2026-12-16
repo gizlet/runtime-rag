@@ -1,15 +1,4 @@
 addToLibrary({
-  rag_web_heap_check(step) {
-    try {
-      const fn =
-        (typeof Module !== "undefined" && Module._emmalloc_validate_memory_regions) ||
-        (typeof _emmalloc_validate_memory_regions === "function" ? _emmalloc_validate_memory_regions : null);
-      const rc = fn ? fn() : -1;
-      console.log(`[rag-diag] step=${step} heap_check=${rc}`);
-    } catch (e) {
-      console.log(`[rag-diag] step=${step} err=${e?.message || e}`);
-    }
-  },
   rag_web_screen_pixels(axis) {
     const viewport = globalThis.gizletViewport;
     if (viewport) return axis === 0 ? viewport.pixelWidth : viewport.pixelHeight;

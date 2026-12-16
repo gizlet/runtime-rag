@@ -444,16 +444,6 @@ fn scripted_bits_at(script: &[ScriptAction], frame: u64) -> u16 {
     bits
 }
 
-#[cfg(target_os = "emscripten")]
-#[inline(never)]
-fn diag_heap(step: i32) {
-    extern "C" {
-        fn rag_web_heap_check(step: i32);
-    }
-    unsafe { rag_web_heap_check(step) };
-}
-
-#[inline(never)]
 fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
     #[cfg(target_os = "emscripten")]
     unsafe {
@@ -825,31 +815,24 @@ mod audio_out {
     }
 
     impl AudioOutput {
-        #[inline(never)]
         pub fn open(muted: bool) -> Self {
             if muted {
                 return Self::disabled();
             }
-            diag_heap(9);
             unsafe {
                 ffi::InitAudioDevice();
-                diag_heap(10);
                 if !ffi::IsAudioDeviceReady() {
                     return Self::disabled();
                 }
                 ffi::SetAudioStreamBufferSizeDefault(AUDIO_CHUNK_FRAMES as i32);
                 let stream = ffi::LoadAudioStream(OUTPUT_SAMPLE_RATE, 16, 2);
-                diag_heap(11);
                 ffi::PlayAudioStream(stream);
-                diag_heap(12);
-                let out = Self {
+                Self {
                     ready: true,
                     stream,
                     queue: VecDeque::with_capacity(AUDIO_CHUNK_FRAMES * 8),
                     chunk: vec![0i16; AUDIO_CHUNK_FRAMES * 2],
-                };
-                diag_heap(13);
-                out
+                }
             }
         }
 
@@ -1048,13 +1031,8 @@ struct RagApp {
 }
 
 impl RagApp {
-    #[inline(never)]
     fn init(opts: CliOpts) -> Result<Self, String> {
-        #[cfg(target_os = "emscripten")]
-        diag_heap(1);
         let mut session = open_session(&opts)?;
-        #[cfg(target_os = "emscripten")]
-        diag_heap(2);
         let strings = UiStrings::from_env();
 
         let hidden = opts.hidden || opts.capture_path.is_some();
@@ -1076,8 +1054,6 @@ impl RagApp {
         }
 
         let title = CString::new(format!("RAG · {}", session.rom.stem)).unwrap_or_default();
-        #[cfg(target_os = "emscripten")]
-        diag_heap(3);
         let (win_w, win_h) = if KMS {
             (0, 0)
         } else {
@@ -1130,29 +1106,17 @@ impl RagApp {
         };
         #[cfg(target_os = "emscripten")]
         let _ = batch;
-        #[cfg(target_os = "emscripten")]
-        diag_heap(4);
 
         let mut seed = strings.seed_text();
         seed.push(session.rom.stem.clone());
-        #[cfg(target_os = "emscripten")]
-        diag_heap(5);
         let fonts = Fonts::new(seed.iter().map(String::as_str));
-        #[cfg(target_os = "emscripten")]
-        diag_heap(6);
         let painter = Painter::new(fonts, Theme::default());
-        #[cfg(target_os = "emscripten")]
-        diag_heap(7);
         let mut stage = StageRenderer::new();
-        #[cfg(target_os = "emscripten")]
-        diag_heap(8);
         if let Some((tx, ty)) = opts.hd2d_tilt {
             stage.set_tilt_immediate(tx, ty);
         }
 
         let audio = AudioOutput::open(opts.mute || hidden);
-        #[cfg(target_os = "emscripten")]
-        diag_heap(14);
         let bullet_toggled = opts.bullet_time;
         let profile_enabled = opts.profile;
         let start_time = unsafe { ffi::GetTime() };
@@ -1171,37 +1135,18 @@ impl RagApp {
         // Make sure layers flag matches active mode immediately.
         session.core.set_layers_enabled(session.config.display_mode.is_hd2d());
 
-        let controls = RagControls::new();
-        #[cfg(target_os = "emscripten")]
-        diag_heap(15);
-        let overlay = OverlayView::new();
-        #[cfg(target_os = "emscripten")]
-        diag_heap(16);
-        let timeline = HudTimeline::new();
-        #[cfg(target_os = "emscripten")]
-        diag_heap(17);
-        let profiler = FrameProfiler { enabled: profile_enabled, ..FrameProfiler::from_env() };
-        #[cfg(target_os = "emscripten")]
-        diag_heap(18);
-        drop(seed);
-        #[cfg(target_os = "emscripten")]
-        diag_heap(19);
-        drop(title);
-        #[cfg(target_os = "emscripten")]
-        diag_heap(20);
-
         Ok(Self {
             opts,
             session,
             stage,
-            controls,
-            overlay,
-            timeline,
+            controls: RagControls::new(),
+            overlay: OverlayView::new(),
+            timeline: HudTimeline::new(),
             painter,
             strings,
             audio,
             power: PowerLease::new(),
-            profiler,
+            profiler: FrameProfiler { enabled: profile_enabled, ..FrameProfiler::from_env() },
             bullet_toggled,
             want_quit: false,
             captured: false,
@@ -1700,13 +1645,7 @@ mod em_loop {
     extern "C" fn tick(arg: *mut c_void) {
         IN_TICK.with(|c| c.set(true));
         let app = unsafe { &mut *(arg as *mut RagApp) };
-        if app.tick_index == 0 {
-            super::diag_heap(24);
-        }
         let keep_going = app.frame();
-        if app.tick_index == 1 {
-            super::diag_heap(25);
-        }
         IN_TICK.with(|c| c.set(false));
         if !keep_going {
             ACTIVE_APP.with(|cell| cell.set(std::ptr::null_mut()));
@@ -1718,14 +1657,13 @@ mod em_loop {
         }
     }
 
-    #[inline(never)]
     pub fn run(app: RagApp) {
-        super::diag_heap(21);
         let ptr = Box::into_raw(Box::new(app));
-        super::diag_heap(22);
         ACTIVE_APP.with(|cell| cell.set(ptr));
-        super::diag_heap(23);
-        unsafe { emscripten_set_main_loop_arg(tick, ptr as *mut c_void, 0, 1) };
+        // Pass simulate_infinite_loop = 0 so Emscripten does not throw JS "unwind" through
+        // Rust's Wasm-EH catch_all cleanup pads (which can prematurely drop/double-free
+        // inlined main() locals). RagApp lives in the leaked Box and main() returns cleanly.
+        unsafe { emscripten_set_main_loop_arg(tick, ptr as *mut c_void, 0, 0) };
     }
 }
 
