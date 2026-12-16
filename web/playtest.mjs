@@ -81,6 +81,7 @@ const server = createServer(async (req, res) => {
 
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const chromeLog = join(templateDir, "chromium.log");
+const extraArgs = process.env.RAG_JS_FLAGS ? [`--js-flags=${process.env.RAG_JS_FLAGS}`] : [];
 const browser = await chromium.launch({
   args: [
     "--use-gl=angle",
@@ -89,6 +90,7 @@ const browser = await chromium.launch({
     "--disable-dev-shm-usage",
     "--enable-logging",
     "--v=0",
+    ...extraArgs,
   ],
   env: {
     ...process.env,

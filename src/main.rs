@@ -802,8 +802,10 @@ mod audio_out {
 mod audio_out {
     use super::*;
 
-    const AUDIO_CHUNK_FRAMES: usize = 512;
-    const AUDIO_QUEUE_MAX_SAMPLES: usize = OUTPUT_SAMPLE_RATE as usize / 2;
+    // WebAudio ScriptProcessorNode uses 2048-frame periods; matching chunk size avoids raylib's
+    // UpdateAudioStream zero-padding the tail of each sub-buffer.
+    const AUDIO_CHUNK_FRAMES: usize = 2048;
+    const AUDIO_QUEUE_MAX_SAMPLES: usize = OUTPUT_SAMPLE_RATE as usize;
 
     pub struct AudioOutput {
         ready: bool,
