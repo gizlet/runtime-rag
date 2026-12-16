@@ -14,7 +14,11 @@ use std::ffi::c_void;
 const MAX_LAYERS: usize = 6;
 /// 4-slot texture ring prevents synchronous Panfrost pipeline stalls on 8-buffer GBM
 /// (2–3 frames in flight on Mali-G31) when uploading new emulator video/layer frames.
+/// WebGL2 uses a 2-slot ring (enough for LCD ghosting `prev_tex`) to minimize browser VRAM.
+#[cfg(not(target_os = "emscripten"))]
 const TEX_RING: usize = 4;
+#[cfg(target_os = "emscripten")]
+const TEX_RING: usize = 2;
 pub const MAX_HD2D_DRAW_CALLS: usize = 8;
 
 /// Plan which layer slices emit a cast-shadow pass while strictly keeping total HD-2D

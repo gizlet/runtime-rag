@@ -220,13 +220,13 @@ uniform float uGhostMix;
 
 vec3 gbaColorCorrect(vec3 c) {
     // Convert to gamma-expanded space, apply authentic AGB/SP reflective LCD gamut matrix, re-encode.
-    vec3 lin = pow(clamp(c, 0.0, 1.0), vec3(2.35));
+    vec3 lin = pow(clamp(c, vec3(1e-5), vec3(1.0)), vec3(2.35));
     vec3 corr = vec3(
         lin.r * 0.84 + lin.g * 0.12 + lin.b * 0.04,
         lin.r * 0.05 + lin.g * 0.78 + lin.b * 0.17,
         lin.r * 0.04 + lin.g * 0.14 + lin.b * 0.82
     );
-    return pow(clamp(corr, 0.0, 1.0), vec3(1.0 / 2.10)) * 1.02;
+    return pow(clamp(corr, vec3(1e-5), vec3(1.0)), vec3(1.0 / 2.10)) * 1.02;
 }
 
 void main() {
@@ -276,13 +276,13 @@ vec3 mapDmgHd2d(vec3 rgb) {
 }
 
 vec3 gbaCorrect(vec3 c) {
-    vec3 lin = pow(clamp(c, 0.0, 1.0), vec3(2.35));
+    vec3 lin = pow(clamp(c, vec3(1e-5), vec3(1.0)), vec3(2.35));
     vec3 corr = vec3(
         lin.r * 0.85 + lin.g * 0.11 + lin.b * 0.04,
         lin.r * 0.05 + lin.g * 0.79 + lin.b * 0.16,
         lin.r * 0.04 + lin.g * 0.13 + lin.b * 0.83
     );
-    return pow(clamp(corr, 0.0, 1.0), vec3(1.0 / 2.12));
+    return pow(clamp(corr, vec3(1e-5), vec3(1.0)), vec3(1.0 / 2.12));
 }
 
 // Project UV with crisp orthographic Z-depth zoom and smooth sub-pixel parallax shift.

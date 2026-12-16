@@ -147,8 +147,9 @@ pub struct EmulatorSession {
     /// Active speed multiplier (`0.25..=4.0`). `1.0` = normal, `< 1.0` = Bullet Time, `> 1.0` = Fast Forward.
     pub active_speed: f32,
     audio_rate_nudge: f64,
-    /// `frame_count` of the most recent `self.video` contents (tracks skipped 2D frames in HD-2D).
-    video_synced_frame: u64,
+    /// True only when the latest emulated frame skipped 2D `video_cb` conversion in HD-2D mode
+    /// and therefore needs on-demand layer compositing before 2D consumers read `self.video`.
+    video_skipped_in_hd2d: bool,
     pacer: FramePacer,
     sram_dirty_frames: u32,
     last_sram_hash: u64,
@@ -315,7 +316,7 @@ impl EmulatorSession {
             session_start_unix: now_unix(),
             active_speed: 1.0,
             audio_rate_nudge: 1.0,
-            video_synced_frame: 0,
+            video_skipped_in_hd2d: false,
             pacer: FramePacer::new(),
             sram_dirty_frames: 0,
             last_sram_hash,
@@ -361,11 +362,11 @@ impl EmulatorSession {
     /// Ensure `self.video` reflects the latest emulated frame even when HD-2D skipped per-frame
     /// 2D conversion (used by screenshots, save thumbnails, rewind/replay guards, and L1 switches).
     pub fn ensure_video_synced(&mut self) {
-        if self.video_synced_frame < self.frame_count
+        if self.video_skipped_in_hd2d
             && !self.layers.fallback_2d
             && composite_layers_into_video(&self.layers, &mut self.video)
         {
-            self.video_synced_frame = self.frame_count;
+            self.video_skipped_in_hd2d = false;
         }
     }
 
@@ -428,6 +429,7 @@ impl EmulatorSession {
 
         if steps > 0 {
             self.core.clear_audio();
+            let mut last_skipped_2d = false;
             for s in 0..steps {
                 let is_last = s + 1 == steps;
                 let will_capture = self.config.rewind_enabled && self.rewind.will_capture_next();
@@ -436,10 +438,14 @@ impl EmulatorSession {
                 let skip_2d = self.config.display_mode.is_hd2d()
                     && !will_capture
                     && self.video.width > 0;
+                if is_last {
+                    last_skipped_2d = skip_2d;
+                }
                 self.core.set_skip_2d_when_layers(skip_2d);
                 self.step_live_frame(joypad_bits, suppress_video, allow_run_ahead);
             }
             self.core.set_skip_2d_when_layers(false);
+            self.video_skipped_in_hd2d = last_skipped_2d;
             self.collect_av(self.active_speed);
         }
 
@@ -486,8 +492,8 @@ impl EmulatorSession {
 
         // Capture visual rewind snapshot every 0.5s (30 frames).
         if self.config.rewind_enabled && self.rewind.should_capture(self.frame_count) {
-            if !suppress_video {
-                self.core.copy_video_frame(&mut self.video);
+            if !suppress_video && self.core.copy_video_frame(&mut self.video) {
+                self.video_skipped_in_hd2d = false;
             }
             if let Some(raw_state) = self.core.serialize() {
                 self.rewind.push_snapshot(
@@ -540,9 +546,12 @@ impl EmulatorSession {
             self.resampler.set_in_rate(in_rate * self.audio_rate_nudge);
         }
         if self.core.copy_video_frame(&mut self.video) {
-            self.video_synced_frame = self.frame_count;
+            self.video_skipped_in_hd2d = false;
         }
         self.core.copy_layer_frame(&mut self.layers);
+        if self.layers.fallback_2d {
+            self.video_skipped_in_hd2d = false;
+        }
 
         self.raw_audio_scratch.clear();
         self.core.take_audio(&mut self.raw_audio_scratch);
@@ -571,6 +580,7 @@ impl EmulatorSession {
             self.video.width = guard.video_width;
             self.video.height = guard.video_height;
             self.video.frame_seq = self.video.frame_seq.wrapping_add(1);
+            self.video_skipped_in_hd2d = false;
         }
     }
 
@@ -861,9 +871,9 @@ impl SaveStore {
 
 /// Schedule emulated frames for one host display tick.
 /// When `lock_one_step` is true at 1.0× speed on a matching ~60 Hz display, lock strictly to 1
-/// emulated step per on-time refresh (`dt_secs <= 1.5 / core_fps`) to eliminate 0/2-frame scroll
-/// judder, while automatically falling back to elapsed-time catch-up whenever a render tick misses
-/// its deadline so emulation time is never silently dropped.
+/// emulated step ONLY when the refresh arrived on cadence (within ±10% of `frame_period` and no
+/// accumulated catch-up debt), eliminating 0/2-frame scroll judder at 60 Hz while preserving full
+/// elapsed-time catch-up under sustained overload (e.g. 20 ms ticks = 50 FPS).
 fn schedule_live_steps(
     pacer: &mut FramePacer,
     dt_secs: f64,
@@ -872,7 +882,8 @@ fn schedule_live_steps(
     lock_one_step: bool,
 ) -> u32 {
     let frame_period = 1.0 / core_fps.max(1.0);
-    if lock_one_step && (speed - 1.0).abs() < 0.02 && dt_secs <= frame_period * 1.5 {
+    let on_cadence = (dt_secs - frame_period).abs() <= frame_period * 0.10;
+    if lock_one_step && (speed - 1.0).abs() < 0.02 && on_cadence && pacer.accum < 0.5 {
         pacer.reset();
         1
     } else {
@@ -976,9 +987,16 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(schedule_live_steps(&mut pacer, 1.0 / 60.0, 60.1, 1.0, true), 1);
         }
-        // A missed refresh (~34 ms = 2 frames) falls back to elapsed-time catch-up.
-        let catchup = schedule_live_steps(&mut pacer, 0.034, 60.1, 1.0, true);
-        assert_eq!(catchup, 2, "missed deadline should catch up 2 emulated frames");
+        // Sustained 20 ms ticks (50 Hz render load, below 1.5x threshold) must preserve
+        // elapsed-time debt and still emulate ~60 frames across 1.0 second!
+        let mut total_50hz = 0u32;
+        for _ in 0..50 {
+            total_50hz += schedule_live_steps(&mut pacer, 0.020, 60.1, 1.0, true);
+        }
+        assert!(
+            (59..=61).contains(&total_50hz),
+            "sustained 20 ms ticks must maintain ~60 emulated frames/sec, got {total_50hz}"
+        );
     }
 
     #[test]
