@@ -1,6 +1,6 @@
 id = "io.gizlet.runtime-rag"
 name = "RAG · Retro Again"
-version = "0.1.4"
+version = "0.1.5"
 kind = "runtime"
 description = "Requires Gizlet OS 0.11.9 or later. Cross-platform native retro game runtime (NES, GB/GBC, GBA) built on Rust + raylib + rayui with PPU-layered HD-2D, visual rewind, instant replay, and pitch-preserving bullet time."
 color = "#EBB854"
