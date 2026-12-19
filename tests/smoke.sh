@@ -150,6 +150,8 @@ run_core_qemu() {
         cat "$log_file" >&2
         fail "$core_name did not complete 120 frames on $rom_name"
     }
+    grep -Fq 'Mode: sharp-pixel' "$log_file" || fail "unexpected startup mode for $rom_name"
+    grep -Fq 'Layers: 0 slices' "$log_file" || fail "unexpected PPU layers for $rom_name"
     [ -f "$save_sub/rag.json" ] || fail "missing rag.json after $rom_name"
     [ -f "$save_sub/meta.json" ] || fail "missing meta.json after $rom_name"
     echo "QEMU Cortex-A35 ok: $core_name -> $rom_name (120 frames)"
@@ -171,27 +173,39 @@ cat > "$input_cfg" <<'JSON'
 {"version":1,"swap_ab":false}
 JSON
 
-GIZLET_RUNTIME_1="$rt1" \
-    GIZLET_RUNNER_ROOT="$rootfs" \
-    GIZLET_APP_ID="io.test.rag.nes" \
-    GIZLET_INPUT_CONFIG="$input_cfg" \
-    GIZLET_LANG="zh-CN" \
-    "$launch_bin" run \
-        --dir="$content" \
-        --entry="roms/test.nes" \
-        --save="$save" \
-        -- --core nestopia --headless --max-frames 120 --no-auto-resume --verbose \
-        > "$work/e2e.log" 2>&1 || {
-    cat "$work/e2e.log" >&2
-    fail "bin/launch run failed"
+# Reuse the same game and a pre-upgrade configuration across both entry points.
+printf '%s\n' '{"display_mode":"hd2d-static","volume":0.5}' > "$save/rag.json"
+run_entry() {
+    expected_mode=$1
+    expected_layers=$2
+    frames=$3
+    shift 3
+    GIZLET_RUNTIME_1="$rt1" \
+        GIZLET_RUNNER_ROOT="$rootfs" \
+        GIZLET_APP_ID="io.test.rag.nes" \
+        GIZLET_INPUT_CONFIG="$input_cfg" \
+        GIZLET_LANG="zh-CN" \
+        "$launch_bin" run --dir="$content" --entry="roms/test.nes" --save="$save" \
+        -- --core nestopia --headless --max-frames "$frames" --no-auto-resume --verbose "$@" \
+        > "$work/e2e.log" 2>&1 &&
+        grep -Fq "Content ran for $frames frames" "$work/e2e.log" &&
+        grep -Fq "Mode: $expected_mode" "$work/e2e.log" &&
+        grep -Eq "Layers: $expected_layers slices" "$work/e2e.log" || {
+            cat "$work/e2e.log" >&2
+            fail "bin/launch did not run $frames frames in $expected_mode"
+        }
+    [ -s "$save/states/auto.state" ] || fail "missing /save/states/auto.state"
+    python3 -I - "$save/rag.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    config = json.load(f)
+assert config['display_mode'] == 'hd2d-static' and config['volume'] == 0.5, config
+PY
 }
 
-grep -q 'Content ran for 120 frames' "$work/e2e.log" || {
-    cat "$work/e2e.log" >&2
-    fail "bin/launch run did not run 120 frames"
-}
-[ -f "$save/rag.json" ] || fail "missing /save/rag.json"
-[ -f "$save/states/auto.state" ] || fail "missing /save/states/auto.state"
+run_entry sharp-pixel 0 120
+run_entry hd2d-dynamic '[1-9][0-9]*' 1 --mode=hd2d-dynamic
+run_entry sharp-pixel 0 1
 
 step "Verify PipeWire environment variables and optional /run/pipewire ro bind mount"
 probe_root=$work/probe_root

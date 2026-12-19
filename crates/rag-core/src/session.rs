@@ -7,7 +7,7 @@ use crate::libretro::{LayerFrame, LibretroCore, VideoFrame};
 use crate::replay::{write_png_rgba, ReplayPlayback, ReplayRecorder, SEGMENT_FRAMES};
 use crate::rewind::RewindBuffer;
 use crate::rom::LoadedRom;
-use crate::saves::{now_unix, GameMeta, RagConfig, SaveStore};
+use crate::saves::{now_unix, DisplayModeId, GameMeta, RagConfig, SaveStore};
 use crate::wsola::{StereoResampler, WsolaStretcher, OUTPUT_SAMPLE_RATE};
 use std::path::PathBuf;
 #[cfg(not(target_os = "emscripten"))]
@@ -129,6 +129,8 @@ pub struct EmulatorSession {
     pub core: LibretroCore,
     pub store: SaveStore,
     pub config: RagConfig,
+    /// When set, launch and in-game display changes belong only to this session.
+    session_display_mode: Option<DisplayModeId>,
     pub meta: GameMeta,
     pub cheats: CheatSet,
     pub rewind: RewindBuffer,
@@ -211,6 +213,7 @@ impl EmulatorSession {
         save_dir: PathBuf,
         verbose: bool,
         allow_auto_resume: bool,
+        session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let store = SaveStore::new(save_dir, rom.stem.clone());
         let core = LibretroCore::load_dynamic(
@@ -219,7 +222,7 @@ impl EmulatorSession {
             &store.saves_dir(),
             verbose,
         )?;
-        Self::finish_open(core_id, core, rom, store, allow_auto_resume)
+        Self::finish_open(core_id, core, rom, store, allow_auto_resume, session_display_mode)
     }
 
     #[cfg(feature = "static-core")]
@@ -229,10 +232,11 @@ impl EmulatorSession {
         save_dir: PathBuf,
         verbose: bool,
         allow_auto_resume: bool,
+        session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let store = SaveStore::new(save_dir, rom.stem.clone());
         let core = LibretroCore::load_static(&store.system_dir(), &store.saves_dir(), verbose)?;
-        Self::finish_open(core_id, core, rom, store, allow_auto_resume)
+        Self::finish_open(core_id, core, rom, store, allow_auto_resume, session_display_mode)
     }
 
     fn finish_open(
@@ -241,6 +245,7 @@ impl EmulatorSession {
         rom: LoadedRom,
         store: SaveStore,
         allow_auto_resume: bool,
+        session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let config = store.load_config(core_id);
         let mut meta = store.load_meta(&rom.stem, core_id);
@@ -255,7 +260,7 @@ impl EmulatorSession {
         } else if core_id == CoreId::Gambatte {
             core.set_variable("gambatte_gb_colorization", "disabled");
         }
-        core.set_layers_enabled(config.display_mode.is_hd2d());
+        core.set_layers_enabled(session_display_mode.unwrap_or(config.display_mode).is_hd2d());
 
         let staging_dir = store.root.join("logs");
         core.load_game(&rom.filename, &rom.data, &staging_dir)?;
@@ -299,6 +304,7 @@ impl EmulatorSession {
             core,
             store,
             config,
+            session_display_mode,
             meta,
             cheats,
             rewind: RewindBuffer::default(),
@@ -350,13 +356,21 @@ impl EmulatorSession {
         }
     }
 
-    pub fn set_display_mode(&mut self, mode: crate::saves::DisplayModeId) {
+    pub fn display_mode(&self) -> DisplayModeId {
+        self.session_display_mode.unwrap_or(self.config.display_mode)
+    }
+
+    pub fn set_display_mode(&mut self, mode: DisplayModeId) {
         if !mode.is_hd2d() {
             self.ensure_video_synced();
         }
-        self.config.display_mode = mode;
         self.core.set_layers_enabled(mode.is_hd2d());
-        let _ = self.store.save_config(&self.config);
+        if let Some(active) = &mut self.session_display_mode {
+            *active = mode;
+        } else {
+            self.config.display_mode = mode;
+            let _ = self.store.save_config(&self.config);
+        }
     }
 
     /// Ensure `self.video` reflects the latest emulated frame even when HD-2D skipped per-frame
@@ -407,7 +421,7 @@ impl EmulatorSession {
     ) {
         self.audio_out.clear();
         self.active_speed = speed.clamp(0.25, 4.0);
-        self.core.set_layers_enabled(self.config.display_mode.is_hd2d());
+        self.core.set_layers_enabled(self.display_mode().is_hd2d());
 
         match self.mode {
             PlayMode::Paused | PlayMode::RewindScrub => return,
@@ -435,7 +449,7 @@ impl EmulatorSession {
                 let will_capture = self.config.rewind_enabled && self.rewind.will_capture_next();
                 let suppress_video = !is_last && !will_capture;
                 let allow_run_ahead = steps == 1 && is_last;
-                let skip_2d = self.config.display_mode.is_hd2d()
+                let skip_2d = self.display_mode().is_hd2d()
                     && !will_capture
                     && self.video.width > 0;
                 if is_last {

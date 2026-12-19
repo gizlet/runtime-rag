@@ -311,8 +311,8 @@ fn build_quick_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Over
 fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<OverlayMsg>> {
     let core = session.core_id;
     let cfg = &session.config;
-    let mode_label = mode_short_label(cfg.display_mode, s.zh);
-    let mode_desc = mode_desc_label(cfg.display_mode, s.zh);
+    let mode_label = mode_short_label(session.display_mode(), s.zh);
+    let mode_desc = mode_desc_label(session.display_mode(), s.zh);
     let depth_norm = (cfg.hd2d_depth / 1.6).clamp(0.0, 1.0);
     let depth_label = format!("{:.1}×", cfg.hd2d_depth);
     let view_label = view_preset_label(cfg.hd2d_view, s.zh);
@@ -635,7 +635,7 @@ pub fn apply_overlay_msg(
         },
         OverlayMsg::CycleDisplayMode(dir) => {
             let list = DisplayModeId::modes_for(session.core_id);
-            let cur = list.iter().position(|&m| m == session.config.display_mode).unwrap_or(0);
+            let cur = list.iter().position(|&m| m == session.display_mode()).unwrap_or(0);
             let next = if dir < 0 {
                 (cur + list.len() - 1) % list.len()
             } else {

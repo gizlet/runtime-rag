@@ -483,6 +483,8 @@ fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
     });
 
     let allow_auto_resume = !opts.no_auto_resume && !opts.headless && opts.capture_path.is_none();
+    // Gizlet OS launchers choose the opening effect, even for existing saves.
+    let session_display_mode = KMS.then_some(opts.mode_override.unwrap_or(DisplayModeId::SharpPixel));
 
     #[cfg(feature = "static-core")]
     let mut session = EmulatorSession::open_static(
@@ -491,6 +493,7 @@ fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
         save_dir,
         opts.verbose,
         allow_auto_resume,
+        session_display_mode,
     )?;
 
     #[cfg(not(feature = "static-core"))]
@@ -503,11 +506,16 @@ fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
             save_dir,
             opts.verbose,
             allow_auto_resume,
+            session_display_mode,
         )?
     };
 
-    if let Some(m) = opts.mode_override {
-        session.set_display_mode(m);
+    // Desktop and web keep their existing persistent --mode behavior.
+    if let (None, Some(mode)) = (session_display_mode, opts.mode_override) {
+        session.set_display_mode(mode);
+    }
+    if KMS && opts.verbose {
+        eprintln!("[RAG] Mode: {}", session.display_mode().as_str());
     }
     if let Some(v) = opts.view_override {
         session.config.hd2d_view = v;
@@ -1142,7 +1150,7 @@ impl RagApp {
             );
         }
         // Make sure layers flag matches active mode immediately.
-        session.core.set_layers_enabled(session.config.display_mode.is_hd2d());
+        session.core.set_layers_enabled(session.display_mode().is_hd2d());
 
         let mut overlay = OverlayView::new();
         overlay.set_tab(opts.overlay_tab);
@@ -1264,7 +1272,7 @@ impl RagApp {
             self.bullet_toggled = !self.bullet_toggled;
         }
         if hk.cycle_display && self.session.mode == PlayMode::Live {
-            let next = self.session.config.display_mode.cycle_next(self.session.core_id);
+            let next = self.session.display_mode().cycle_next(self.session.core_id);
             self.session.set_display_mode(next);
             self.timeline
                 .show_toast(mode_short_label(next, self.strings.zh), now);
@@ -1272,7 +1280,7 @@ impl RagApp {
         // Unified 3D camera angle cycling (R3 / desktop F9) across all cores,
         // keeping all original game buttons (including L1/R1/Select/Start) 100% untouched.
         if hk.cycle_view != 0 && self.session.mode == PlayMode::Live {
-            if !self.session.config.display_mode.is_hd2d() {
+            if !self.session.display_mode().is_hd2d() {
                 self.session.set_display_mode(DisplayModeId::Hd2dDynamic);
             }
             let next_v = self.session.config.hd2d_view.cycle(hk.cycle_view);
@@ -1411,7 +1419,7 @@ impl RagApp {
             &self.session.video,
             &self.session.layers,
             self.session.core_id,
-            self.session.config.display_mode,
+            self.session.display_mode(),
         );
         if self.session.mode == PlayMode::RewindScrub {
             self.timeline
@@ -1430,7 +1438,7 @@ impl RagApp {
 
         let render_params = RenderParams {
             core: self.session.core_id,
-            mode: self.session.config.display_mode,
+            mode: self.session.display_mode(),
             gb_palette: self.session.config.gb_palette,
             gb_is_dmg: self.session.is_dmg_gb(),
             hd2d_depth: self.session.config.hd2d_depth,
@@ -1533,7 +1541,7 @@ impl RagApp {
         #[cfg(target_os = "emscripten")]
         if self.tick_index == 0 {
             let core_c = CString::new(self.session.core_id.canonical_name()).unwrap_or_default();
-            let mode_c = CString::new(self.session.config.display_mode.as_str()).unwrap_or_default();
+            let mode_c = CString::new(self.session.display_mode().as_str()).unwrap_or_default();
             unsafe {
                 extern "C" {
                     fn rag_web_notify_ready(

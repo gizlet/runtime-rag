@@ -115,6 +115,8 @@ PY
         rm -rf "$smoke_dir"
         mkdir -p "$smoke_dir/roms" "$smoke_dir/save"
         "$python" tests/make_roms.py "$smoke_dir/roms"
+        RAG_CORES_DIR="$stage/cores" RAG_SMOKE_DIR="$smoke_dir" \
+            cargo test --locked --test display_mode -- --ignored
         for pair in "nestopia:test.nes" "gambatte:test.gb" "gambatte:test.gbc" "mgba:test.gba"; do
             core=${pair%%:*}
             rom=${pair#*:}
