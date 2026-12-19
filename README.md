@@ -41,6 +41,10 @@ cargo build --release
 
 ### Gizlet OS (ARM64 Schema 3 Runtime)
 
+A new launch starts in `sharp-pixel` with PPU layers and CRT/LCD effects off, even when an older save selected another mode. Pocket Museum passes `--mode=hd2d-dynamic` after the runner's `--` separator to start with dynamic HD-2D. Games can still fall back to 2D on unsupported frames.
+
+On Gizlet OS, `--mode` and in-game display changes last for the current session. Resuming a running game keeps its current mode. Both launch paths share progress and other settings, and leave the saved display preference intact. Desktop and web continue to use the saved mode.
+
 ```sh
 ./scripts/dev.sh test     # Cargo tests + C launcher tests + ARM64 build + QEMU Cortex-A35 120-frame smoke
 ./scripts/dev.sh package  # dist/io.gizlet.runtime-rag-<ver>-aarch64-unknown-linux-gnu-lite.gzl + NOTICE + -source.tar
