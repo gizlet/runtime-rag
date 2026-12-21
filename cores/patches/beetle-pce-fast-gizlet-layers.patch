@@ -24,6 +24,26 @@
     FLAGS += -DNEED_TREMOR
  endif
  
+--- a/libretro-common/include/rthreads/rthreads.h
++++ b/libretro-common/include/rthreads/rthreads.h
+@@ -28,7 +28,7 @@
+ #include <retro_inline.h>
+ #include <retro_miscellaneous.h>
+ 
+-#if defined(__cplusplus) && !defined(_MSC_VER)
++#if defined(__cplusplus)
+ extern "C" {
+ #endif
+ 
+@@ -170,7 +170,7 @@
+  **/
+ void scond_signal(scond_t *cond);
+ 
+-#if defined(__cplusplus) && !defined(_MSC_VER)
++#if defined(__cplusplus)
+ }
+ #endif
+ 
 --- a/mednafen/mednafen-types.h
 +++ b/mednafen/mednafen-types.h
 @@ -33,7 +33,9 @@
