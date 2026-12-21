@@ -135,7 +135,8 @@ chroot "$sysroot" /usr/bin/env -i \
                  "$stage/usr/share/doc/libinih" \
                  "$stage/usr/share/doc/bsnes-mercury" \
                  "$stage/usr/share/doc/beetle-pce-fast" \
-                 "$stage/usr/share/doc/beetle-wswan"
+                 "$stage/usr/share/doc/beetle-wswan" \
+                 "$stage/usr/share/common-licenses"
 
         # 1. Nestopia (NES/FC)
         make -C /tmp/core-src/nestopia/libretro -j"$jobs" platform=unix \
@@ -183,6 +184,11 @@ chroot "$sysroot" /usr/bin/env -i \
         install -m 0755 /tmp/core-src/wswan/mednafen_wswan_libretro.so \
             "$stage/usr/lib/aarch64-linux-gnu/libretro/mednafen_wswan_libretro.so"
         install -m 0644 /in/licenses/beetle-wswan-copyright "$stage/usr/share/doc/beetle-wswan/copyright"
+
+        # Install complete GPL/LGPL texts referenced by the Debian copyright summaries.
+        install -m 0644 /in/licenses/GPL-2.0.txt "$stage/usr/share/common-licenses/GPL-2"
+        install -m 0644 /in/licenses/GPL-3.0.txt "$stage/usr/share/common-licenses/GPL-3"
+        install -m 0644 /in/licenses/LGPL-2.1.txt "$stage/usr/share/common-licenses/LGPL-2.1"
 
         for so in "$stage/usr/lib/aarch64-linux-gnu/libretro"/*_libretro.so; do
             readelf -h "$so" | grep -q "Machine:.*AArch64"

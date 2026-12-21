@@ -75,9 +75,9 @@ and supporting libraries. Complete license texts are included under `licenses/`.
 | Gambatte (`cores/gambatte_libretro.*`) | GPL-2.0-or-later | `licenses/gambatte-GPL-2.0.txt` |
 | mGBA (`cores/mgba_libretro.*`) | MPL-2.0 | `licenses/mgba-MPL-2.0.txt` |
 | libinih (bundled in mGBA) | BSD-3-Clause | `licenses/libinih-BSD-3-Clause.txt` |
-| bsnes-mercury Performance (`cores/bsnes_mercury_performance_libretro.*`) | GPL-3.0-or-later | `licenses/bsnes-mercury-GPL-3.0.txt` |
-| Beetle PCE Fast (`cores/mednafen_pce_fast_libretro.*`) | GPL-2.0-or-later | `licenses/beetle-pce-fast-GPL-2.0.txt` |
-| Beetle WonderSwan (`cores/mednafen_wswan_libretro.*`, NEC V30MZ by Bryan McPhail) | GPL-2.0-or-later | `licenses/beetle-wswan-GPL-2.0.txt` |
+| bsnes-mercury Performance (`cores/bsnes_mercury_performance_libretro.*`) | GPL-3.0-or-later | `licenses/bsnes-mercury-copyright.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
+| Beetle PCE Fast (`cores/mednafen_pce_fast_libretro.*`) | GPL-2.0-or-later | `licenses/beetle-pce-fast-copyright.txt`, `licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
+| Beetle WonderSwan (`cores/mednafen_wswan_libretro.*`, NEC V30MZ by Bryan McPhail) | GPL-2.0-or-later | `licenses/beetle-wswan-copyright.txt`, `licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
 | raylib 6.0 | zlib/libpng | `licenses/raylib-ZLIB.txt` |
 | gizlet/rayui | MIT | `licenses/rayui-MIT.txt` |
 | gizlet/device-input | MIT | `licenses/gizlet-device-input-MIT.txt` |

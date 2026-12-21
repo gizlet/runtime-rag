@@ -22,6 +22,20 @@
  else ifeq ($(platform),bsd)
  	$(compiler) -o out/bsnes_mercury_$(profile)_libretro.so -shared $(objects) -ldl -Wl,--no-undefined -Wl,--version-script=$(ui)/link.T $(link)
  else ifeq ($(platform),haiku)
+--- a/nall/platform.hpp
++++ b/nall/platform.hpp
+@@ -36,9 +36,10 @@
+ #if defined(_WIN32)
+   #include <io.h>
+   #include <direct.h>
++  #define interface struct
+   #include <shlobj.h>
+-  #include <wchar.h>
+   #undef interface
++  #include <wchar.h>
+   #define dllexport __declspec(dllexport)
+ #else
+ #ifdef __APPLE__
 --- a/sfc/alt/ppu-performance/ppu.cpp
 +++ b/sfc/alt/ppu-performance/ppu.cpp
 @@ -1,5 +1,19 @@
@@ -178,11 +192,10 @@
  #include <sfc/sfc.hpp>
  #include <nall/stream/mmap.hpp>
  #include <nall/stream/file.hpp>
-@@ -82,7 +83,60 @@
- }
+@@ -83,6 +84,59 @@
  static retro_log_printf_t output;
  static unsigned previous_height = 224; // SNES boots in 256x224 display mode
-+
+ 
 +/* Gizlet PPU layer separation bridge (include/gizlet_layers.h) */
 +extern "C" int gizlet_snes_layers_enabled = 0;
 +extern "C" int gizlet_snes_fallback = 0;
@@ -232,29 +245,30 @@
 +    return 0xFF000000u | (b << 16) | (g << 8) | r;
 +  }
 +}
- 
++
 +static void gizlet_snes_poll_layer_cb(retro_environment_t env);
 +static void gizlet_snes_emit_frame(const uint32_t* palette, int fmt, unsigned start_y, unsigned width, unsigned height);
 +
  static const char * read_opt(const char * name, const char * defval);
  static void update_system_geometry();
  
-@@ -185,6 +239,11 @@
-       output(RETRO_LOG_DEBUG, "Previous display height: %u\n", previous_height);
-       previous_height = height;
+@@ -187,6 +241,11 @@
        update_system_geometry();
-+    }
-+
+     }
+ 
 +    if (gizlet_snes_layers_enabled) {
 +      unsigned start_y = (crop_overscan && SuperFamicom::ppu.overscan()) ? 8u : 1u;
 +      gizlet_snes_emit_frame(palette, (int)video_fmt, start_y, width, height);
-     }
- 
++    }
++
      if (video_fmt == video_fmt_32)
-@@ -444,6 +503,316 @@
+     {
+       uint32_t *ptr = video_buffer;
+@@ -443,6 +502,327 @@
+ };
  
  static Callbacks core_bind;
- 
++
 +static void gizlet_snes_poll_layer_cb(retro_environment_t env) {
 +  gizlet_layer_frame_cb_t cb = NULL;
 +  if (env && env(RETRO_ENVIRONMENT_GIZLET_SET_LAYER_CALLBACK, &cb))
@@ -346,7 +360,7 @@
 +  }
 +
 +  /* Optionally promote the lowest-priority non-HUD BG into BG_FAR when >= 2 BGs are active
-+   * and no sprite pixel sits behind it. */
++   * and no sprite or other non-HUD BG pixel overlaps at equal or lower priority. */
 +  int far_bg = -1;
 +  int non_hud_bgs = 0;
 +  int lowest_bg = -1;
@@ -360,21 +374,32 @@
 +    }
 +  }
 +  if (non_hud_bgs >= 2 && lowest_bg >= 0) {
-+    int occludes_spr = 0;
-+    for (unsigned dy = 0; dy < height && !occludes_spr; dy++) {
++    int occludes_other = 0;
++    for (unsigned dy = 0; dy < height && !occludes_other; dy++) {
 +      unsigned sy = start_y + dy;
 +      if (!gizlet_snes_line_valid[sy] || gizlet_snes_line_disable[sy]) continue;
 +      unsigned off = sy * 256;
 +      for (unsigned x = 0; x < 256; x++) {
 +        uint32_t bp = gizlet_snes_bg_buf[lowest_bg][off + x];
++        if (!bp) continue;
++        unsigned bp_p = (bp >> 20) & 0xFu;
 +        uint32_t sp = gizlet_snes_spr_buf[off + x];
-+        if (bp && sp && ((bp >> 20) & 0xFu) > ((sp >> 20) & 0xFu)) {
-+          occludes_spr = 1;
++        if (sp && bp_p >= ((sp >> 20) & 0xFu)) {
++          occludes_other = 1;
 +          break;
 +        }
++        for (int o = 0; o < 4; o++) {
++          if (o == hud_bg || o == lowest_bg) continue;
++          uint32_t op = gizlet_snes_bg_buf[o][off + x];
++          if (op && bp_p >= ((op >> 20) & 0xFu)) {
++            occludes_other = 1;
++            break;
++          }
++        }
++        if (occludes_other) break;
 +      }
 +    }
-+    if (!occludes_spr) {
++    if (!occludes_other) {
 +      far_bg = lowest_bg;
 +    }
 +  }
@@ -564,11 +589,10 @@
 +
 +  gizlet_snes_layer_cb(slices, count, 0);
 +}
-+
+ 
  static const char * read_opt(const char * name, const char * defval)
  {
- 	struct retro_variable allowvar = { "bsnes_violate_accuracy", "disabled" };
-@@ -583,6 +952,7 @@
+@@ -583,6 +963,7 @@
        { 0 },
     };
  
@@ -576,7 +600,7 @@
     environ_cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
  }
  
-@@ -684,6 +1054,7 @@
+@@ -684,6 +1065,7 @@
  }
  
  void retro_run(void) {

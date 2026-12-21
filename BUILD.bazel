@@ -20,4 +20,7 @@ exports_files([
     "cores/licenses/bsnes-mercury-copyright",
     "cores/licenses/beetle-pce-fast-copyright",
     "cores/licenses/beetle-wswan-copyright",
+    "cores/licenses/GPL-2.0.txt",
+    "cores/licenses/GPL-3.0.txt",
+    "cores/licenses/LGPL-2.1.txt",
 ])

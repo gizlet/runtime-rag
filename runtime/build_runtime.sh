@@ -83,6 +83,9 @@ for required in \
     usr/share/doc/bsnes-mercury/copyright \
     usr/share/doc/beetle-pce-fast/copyright \
     usr/share/doc/beetle-wswan/copyright \
+    usr/share/common-licenses/GPL-2 \
+    usr/share/common-licenses/GPL-3 \
+    usr/share/common-licenses/LGPL-2.1 \
     usr/lib/aarch64-linux-gnu/libretro/nestopia_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/gambatte_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mgba_libretro.so \

@@ -225,17 +225,37 @@ def main() -> None:
                 if inih_lic.is_file():
                     shutil.copy2(inih_lic, licenses_dir / "libinih-BSD-3-Clause.txt")
             elif name == "bsnes_mercury_performance":
-                lic_src = repo / "cores" / "licenses" / "bsnes-mercury-copyright"
-                if lic_src.is_file():
-                    shutil.copy2(lic_src, licenses_dir / "bsnes-mercury-GPL-3.0.txt")
+                lic_root = repo / "cores" / "licenses"
+                for src_name, dst_name in (
+                    ("bsnes-mercury-copyright", "bsnes-mercury-copyright.txt"),
+                    ("GPL-3.0.txt", "GPL-3.0.txt"),
+                    ("LGPL-2.1.txt", "LGPL-2.1.txt"),
+                ):
+                    lic_src = lic_root / src_name
+                    if lic_src.is_file():
+                        shutil.copy2(lic_src, licenses_dir / dst_name)
             elif name == "beetle_pce_fast":
-                lic_src = repo / "cores" / "licenses" / "beetle-pce-fast-copyright"
-                if lic_src.is_file():
-                    shutil.copy2(lic_src, licenses_dir / "beetle-pce-fast-GPL-2.0.txt")
+                lic_root = repo / "cores" / "licenses"
+                for src_name, dst_name in (
+                    ("beetle-pce-fast-copyright", "beetle-pce-fast-copyright.txt"),
+                    ("GPL-2.0.txt", "GPL-2.0.txt"),
+                    ("GPL-3.0.txt", "GPL-3.0.txt"),
+                    ("LGPL-2.1.txt", "LGPL-2.1.txt"),
+                ):
+                    lic_src = lic_root / src_name
+                    if lic_src.is_file():
+                        shutil.copy2(lic_src, licenses_dir / dst_name)
             elif name == "beetle_wswan":
-                lic_src = repo / "cores" / "licenses" / "beetle-wswan-copyright"
-                if lic_src.is_file():
-                    shutil.copy2(lic_src, licenses_dir / "beetle-wswan-GPL-2.0.txt")
+                lic_root = repo / "cores" / "licenses"
+                for src_name, dst_name in (
+                    ("beetle-wswan-copyright", "beetle-wswan-copyright.txt"),
+                    ("GPL-2.0.txt", "GPL-2.0.txt"),
+                    ("GPL-3.0.txt", "GPL-3.0.txt"),
+                    ("LGPL-2.1.txt", "LGPL-2.1.txt"),
+                ):
+                    lic_src = lic_root / src_name
+                    if lic_src.is_file():
+                        shutil.copy2(lic_src, licenses_dir / dst_name)
         core_dirs[name] = cdir
 
     cmake_prefix = []
