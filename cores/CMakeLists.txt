@@ -490,7 +490,6 @@ if(WSWAN_SRC_DIR AND EXISTS "${WSWAN_SRC_DIR}/libretro.c")
             $<$<COMPILE_LANGUAGE:CXX>:-O2 -Wno-sign-compare -Wno-unused-variable -Wno-unused-function -Wno-strict-aliasing>
         )
     else()
-        target_include_directories(mednafen_wswan_libretro PRIVATE "${WS_COMM}/include/compat/msvc")
         target_compile_definitions(mednafen_wswan_libretro PRIVATE INLINE=_inline NO_COMPUTED_GOTO)
         target_compile_options(mednafen_wswan_libretro PRIVATE /O2 /utf-8 /wd4244 /wd4267 /wd4996 /wd4146 /wd4566)
     endif()
