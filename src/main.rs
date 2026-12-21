@@ -189,7 +189,7 @@ fn print_usage() {
            rag run [OPTIONS] <rom_path>\n\
            rag --version | --help\n\n\
          Options:\n\
-           --core <nestopia|gambatte|mgba|nes|gb|gbc|gba>  Select core (default: auto-infer)\n\
+           --core <nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan|nes|gb|gbc|gba|snes|sfc|pce|ws|wsc>  Select core (default: auto-infer)\n\
            --cores-dir <dir>                               Directory containing *_libretro cores\n\
            --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
            --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|retro-green-lcd|pocket-amber-lcd|hd2d-static|hd2d-dynamic>\n\

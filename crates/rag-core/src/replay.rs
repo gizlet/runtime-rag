@@ -164,6 +164,9 @@ impl ReplayRecorder {
             CoreId::Nestopia => 1,
             CoreId::Gambatte => 2,
             CoreId::Mgba => 3,
+            CoreId::BsnesMercuryPerformance => 4,
+            CoreId::BeetlePceFast => 5,
+            CoreId::BeetleWswan => 6,
         });
         buf.extend_from_slice(&[0u8; 3]); // reserved
         buf.extend_from_slice(&(kf_lz4.len() as u32).to_le_bytes());

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch, verify SHA-256, patch (--fuzz=0), and compile the 3 RAG libretro cores.
+"""Fetch, verify SHA-256, patch (--fuzz=0), and compile the 6 RAG libretro cores.
 
 Supports:
   - macOS (aarch64-apple-darwin, x86_64-apple-darwin) -> *_libretro.dylib
@@ -8,7 +8,8 @@ Supports:
   - WASM Emscripten (wasm32-unknown-emscripten) -> lib*_libretro.a (static archives)
 
 Usage:
-  build_cores.py --out DIR [--target TARGET] [--cores nestopia,gambatte,mgba]
+  build_cores.py --out DIR [--target TARGET]
+                 [--cores nestopia,gambatte,mgba,bsnes_mercury_performance,beetle_pce_fast,beetle_wswan]
                  [--cache-dir DIR] [--work-dir DIR]
 """
 
@@ -65,7 +66,7 @@ def fetch_verified(urls: list[str], expected_sha: str, dest: Path) -> Path:
     raise RuntimeError(f"Failed downloading {dest.name}: {last_err}")
 
 
-def extract_strip1(archive: Path, dest: Path) -> None:
+def extract_tar(archive: Path, dest: Path, strip_components: int = 1) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -73,9 +74,9 @@ def extract_strip1(archive: Path, dest: Path) -> None:
         members = tf.getmembers()
         for m in members:
             parts = Path(m.name).parts
-            if len(parts) <= 1:
+            if len(parts) <= strip_components:
                 continue
-            rel = Path(*parts[1:])
+            rel = Path(*parts[strip_components:])
             if rel.is_absolute() or ".." in rel.parts:
                 continue
             target = dest / rel
@@ -145,7 +146,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, help="Output directory for built core artifacts")
     ap.add_argument("--target", default="", help="Target triple (optional; defaults to host)")
-    ap.add_argument("--cores", default="nestopia,gambatte,mgba", help="Comma-separated core list")
+    ap.add_argument(
+        "--cores",
+        default="nestopia,gambatte,mgba,bsnes_mercury_performance,beetle_pce_fast,beetle_wswan",
+        help="Comma-separated core list",
+    )
     ap.add_argument("--cache-dir", default="", help="Tarball download cache directory")
     ap.add_argument("--work-dir", default="", help="Scratch build directory")
     ap.add_argument("--licenses-dir", default="", help="Optional directory to copy upstream core license texts into")
@@ -196,12 +201,13 @@ def main() -> None:
         if name not in wanted:
             continue
         cdir = src_root / name
-        extract_strip1(tarballs[name], cdir)
+        strip_n = int(entry.get("strip_components", 1))
+        extract_tar(tarballs[name], cdir, strip_components=strip_n)
         apply_patch_fuzz0(cdir, repo / entry["patch"])
         if name == "mgba":
             inih_dir = cdir / "src" / "third-party" / "inih"
             inih_tmp = src_root / "_libinih"
-            extract_strip1(tarballs["libinih"], inih_tmp)
+            extract_tar(tarballs["libinih"], inih_tmp, strip_components=1)
             inih_dir.mkdir(parents=True, exist_ok=True)
             for fname in ("ini.c", "ini.h", "LICENSE.txt"):
                 src_f = inih_tmp / fname
@@ -218,6 +224,18 @@ def main() -> None:
                 inih_lic = cdir / "src" / "third-party" / "inih" / "LICENSE.txt"
                 if inih_lic.is_file():
                     shutil.copy2(inih_lic, licenses_dir / "libinih-BSD-3-Clause.txt")
+            elif name == "bsnes_mercury_performance":
+                lic_src = repo / "cores" / "licenses" / "bsnes-mercury-copyright"
+                if lic_src.is_file():
+                    shutil.copy2(lic_src, licenses_dir / "bsnes-mercury-GPL-3.0.txt")
+            elif name == "beetle_pce_fast":
+                lic_src = repo / "cores" / "licenses" / "beetle-pce-fast-copyright"
+                if lic_src.is_file():
+                    shutil.copy2(lic_src, licenses_dir / "beetle-pce-fast-GPL-2.0.txt")
+            elif name == "beetle_wswan":
+                lic_src = repo / "cores" / "licenses" / "beetle-wswan-copyright"
+                if lic_src.is_file():
+                    shutil.copy2(lic_src, licenses_dir / "beetle-wswan-GPL-2.0.txt")
         core_dirs[name] = cdir
 
     cmake_prefix = []
@@ -242,28 +260,34 @@ def main() -> None:
     if is_msvc:
         common_cmake_flags += ["-A", "x64"]
 
-    # Build Nestopia & Gambatte via cores/CMakeLists.txt
-    ng_targets = [c for c in ("nestopia", "gambatte") if c in wanted]
-    if ng_targets:
-        ng_build = build_root / "ng"
+    # Build Nestopia, Gambatte, bsnes-mercury, Beetle PCE Fast & Beetle WonderSwan via cores/CMakeLists.txt
+    cmake_specs = [
+        ("nestopia", "NESTOPIA_SRC_DIR", "nestopia_libretro"),
+        ("gambatte", "GAMBATTE_SRC_DIR", "gambatte_libretro"),
+        ("bsnes_mercury_performance", "BSNES_SRC_DIR", "bsnes_mercury_performance_libretro"),
+        ("beetle_pce_fast", "PCE_SRC_DIR", "mednafen_pce_fast_libretro"),
+        ("beetle_wswan", "WSWAN_SRC_DIR", "mednafen_wswan_libretro"),
+    ]
+    selected_cmake = [spec for spec in cmake_specs if spec[0] in wanted]
+    if selected_cmake:
+        cm_build = build_root / "rag-cores"
         cfg = cmake_prefix + [
             "cmake",
             "-S", str(repo / "cores"),
-            "-B", str(ng_build),
+            "-B", str(cm_build),
             f"-DRAG_CORE_STATIC={'ON' if is_wasm else 'OFF'}",
         ] + common_cmake_flags
-        if "nestopia" in core_dirs:
-            cfg.append(f"-DNESTOPIA_SRC_DIR={core_dirs['nestopia']}")
-        if "gambatte" in core_dirs:
-            cfg.append(f"-DGAMBATTE_SRC_DIR={core_dirs['gambatte']}")
+        for name, cmake_var, _stem in selected_cmake:
+            if name in core_dirs:
+                cfg.append(f"-D{cmake_var}={core_dirs[name]}")
         run_cmd(cfg)
-        for name in ng_targets:
-            bld = ["cmake", "--build", str(ng_build), "--target", f"{name}_libretro", "--parallel", str(args.jobs)]
+        for _name, _cmake_var, stem in selected_cmake:
+            bld = ["cmake", "--build", str(cm_build), "--target", stem, "--parallel", str(args.jobs)]
             if is_msvc:
                 bld += ["--config", "Release"]
             run_cmd(bld)
-            art = find_built_artifact(ng_build, f"{name}_libretro", is_wasm)
-            dest_name = f"lib{name}_libretro.a" if is_wasm else art.name
+            art = find_built_artifact(cm_build, stem, is_wasm)
+            dest_name = f"lib{stem}.a" if is_wasm else art.name
             shutil.copy2(art, out_dir / dest_name)
             print(f"[cores] Built {out_dir / dest_name}", flush=True)
 

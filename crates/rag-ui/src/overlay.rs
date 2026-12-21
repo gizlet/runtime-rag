@@ -320,6 +320,9 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
         CoreId::Nestopia => nes_pal_label(cfg.nes_palette, s.zh),
         CoreId::Gambatte => gb_pal_label(cfg.gb_palette, s.zh),
         CoreId::Mgba => if s.zh { "GBA 原机校色" } else { "GBA Color Matrix" },
+        CoreId::BsnesMercuryPerformance
+        | CoreId::BeetlePceFast
+        | CoreId::BeetleWswan => if s.zh { "原机调色板" } else { "Native Palette" },
     };
 
     let mut rows = vec![
@@ -346,7 +349,7 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
             .on_change(OverlayMsg::SetDepth, 0.125),
     ];
 
-    if core != CoreId::Mgba {
+    if matches!(core, CoreId::Nestopia | CoreId::Gambatte) {
         rows.push(
             list_row(s.palette)
                 .icon(Icon::Chip)
@@ -677,7 +680,10 @@ pub fn apply_overlay_msg(
                     let next = if dir < 0 { (cur + all.len() - 1) % all.len() } else { (cur + 1) % all.len() };
                     session.config.gb_palette = all[next];
                 }
-                CoreId::Mgba => {}
+                CoreId::Mgba
+                | CoreId::BsnesMercuryPerformance
+                | CoreId::BeetlePceFast
+                | CoreId::BeetleWswan => {}
             }
             let _ = session.store.save_config(&session.config);
             None

@@ -30,6 +30,35 @@ static const CoreMapping CORE_TABLE[] = {
     {"mgba_libretro", "mgba"},
     {"mgba_libretro.so", "mgba"},
     {"gba", "mgba"},
+
+    {"bsnes_mercury_performance", "bsnes_mercury_performance"},
+    {"bsnes_mercury_performance_libretro", "bsnes_mercury_performance"},
+    {"bsnes_mercury_performance_libretro.so", "bsnes_mercury_performance"},
+    {"bsnes_mercury", "bsnes_mercury_performance"},
+    {"bsnes-mercury", "bsnes_mercury_performance"},
+    {"bsnes-mercury-performance", "bsnes_mercury_performance"},
+    {"bsnes", "bsnes_mercury_performance"},
+    {"snes", "bsnes_mercury_performance"},
+    {"sfc", "bsnes_mercury_performance"},
+    {"smc", "bsnes_mercury_performance"},
+
+    {"beetle_pce_fast", "beetle_pce_fast"},
+    {"beetle-pce-fast", "beetle_pce_fast"},
+    {"mednafen_pce_fast", "beetle_pce_fast"},
+    {"mednafen_pce_fast_libretro", "beetle_pce_fast"},
+    {"mednafen_pce_fast_libretro.so", "beetle_pce_fast"},
+    {"pce", "beetle_pce_fast"},
+    {"pce_fast", "beetle_pce_fast"},
+    {"tg16", "beetle_pce_fast"},
+
+    {"beetle_wswan", "beetle_wswan"},
+    {"beetle-wswan", "beetle_wswan"},
+    {"mednafen_wswan", "beetle_wswan"},
+    {"mednafen_wswan_libretro", "beetle_wswan"},
+    {"mednafen_wswan_libretro.so", "beetle_wswan"},
+    {"wswan", "beetle_wswan"},
+    {"ws", "beetle_wswan"},
+    {"wsc", "beetle_wswan"},
 };
 
 typedef struct {
@@ -45,6 +74,11 @@ static const ExtMapping EXT_TABLE[] = {
     {".gb", "gambatte"},
     {".gbc", "gambatte"},
     {".gba", "mgba"},
+    {".sfc", "bsnes_mercury_performance"},
+    {".smc", "bsnes_mercury_performance"},
+    {".pce", "beetle_pce_fast"},
+    {".ws", "beetle_wswan"},
+    {".wsc", "beetle_wswan"},
 };
 
 static const char *non_empty(const char *s) {
@@ -102,7 +136,7 @@ const char *resolve_core_name(const char *core_arg, const char *entry_relpath,
             }
         }
         snprintf(err, err_cap,
-                 "unknown --core \"%s\"; expected one of: nestopia, gambatte, mgba",
+                 "unknown --core \"%s\"; expected one of: nestopia, gambatte, mgba, bsnes_mercury_performance, beetle_pce_fast, beetle_wswan",
                  core_arg);
         return NULL;
     }
@@ -296,7 +330,7 @@ int parse_cli_args(int argc, const char *const *argv, const EnvConfig *env,
 }
 
 void print_usage(void) {
-    fputs("usage: launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba] [rag args...]]\n"
+    fputs("usage: launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan] [rag args...]]\n"
           "       launch --version | --help\n",
           stderr);
 }

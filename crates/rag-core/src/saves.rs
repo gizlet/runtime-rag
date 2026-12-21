@@ -84,6 +84,22 @@ impl DisplayModeId {
                 DisplayModeId::LightCrt,
                 DisplayModeId::SharpPixel,
             ],
+            CoreId::BsnesMercuryPerformance | CoreId::BeetlePceFast => &[
+                DisplayModeId::Hd2dDynamic,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::LightCrt,
+                DisplayModeId::RetroGreenLcd,
+                DisplayModeId::PocketAmberLcd,
+                DisplayModeId::SharpPixel,
+            ],
+            CoreId::BeetleWswan => &[
+                DisplayModeId::Hd2dDynamic,
+                DisplayModeId::Hd2dStatic,
+                DisplayModeId::RetroGreenLcd,
+                DisplayModeId::PocketAmberLcd,
+                DisplayModeId::LightCrt,
+                DisplayModeId::SharpPixel,
+            ],
         }
     }
 }
@@ -466,7 +482,7 @@ mod tests {
 
     #[test]
     fn defaults_use_vivid_hd2d_across_all_cores() {
-        for core in [CoreId::Nestopia, CoreId::Gambatte, CoreId::Mgba] {
+        for core in CoreId::ALL {
             let cfg = RagConfig::default_for(core);
             assert_eq!(cfg.display_mode, DisplayModeId::Hd2dDynamic);
             assert!((cfg.hd2d_depth - 1.6).abs() < 1e-6);

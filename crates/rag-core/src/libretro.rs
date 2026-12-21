@@ -470,8 +470,29 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 }
                 true
             }
-            RETRO_ENVIRONMENT_SET_VARIABLES
-            | RETRO_ENVIRONMENT_SET_CORE_OPTIONS
+            RETRO_ENVIRONMENT_SET_VARIABLES => {
+                if !data.is_null() {
+                    let mut ptr = data as *const RetroVariable;
+                    while !unsafe { (*ptr).key }.is_null() {
+                        let var = unsafe { &*ptr };
+                        if !var.value.is_null() {
+                            let key = unsafe { CStr::from_ptr(var.key) }.to_string_lossy();
+                            let desc = unsafe { CStr::from_ptr(var.value) }.to_string_lossy();
+                            if let Some((_, opts)) = desc.split_once("; ") {
+                                let default_val = opts.split('|').next().unwrap_or("").trim();
+                                if !default_val.is_empty() && !st.vars.contains_key(key.as_ref()) {
+                                    if let Ok(cs) = CString::new(default_val) {
+                                        st.vars.insert(key.into_owned(), cs);
+                                    }
+                                }
+                            }
+                        }
+                        ptr = unsafe { ptr.add(1) };
+                    }
+                }
+                true
+            }
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
@@ -479,8 +500,9 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
             | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
             | RETRO_ENVIRONMENT_SET_MEMORY_MAPS
-            | RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME
-            | RETRO_ENVIRONMENT_SET_ROTATION => true,
+            | RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => true,
+            // Returning false tells cores such as beetle-wswan to perform software rotation.
+            RETRO_ENVIRONMENT_SET_ROTATION => false,
             _ => false,
         }
     })
@@ -1181,5 +1203,36 @@ mod tests {
         );
         assert_eq!(dst.frame_seq, 3);
         assert_eq!(&dst.rgba[0..4], &[0xAA, 0xBB, 0xCC, 255]);
+    }
+
+    #[test]
+    fn set_variables_registers_defaults_without_overwriting_overrides() {
+        CB_STATE.with(|cell| {
+            let mut st = cell.borrow_mut();
+            *st = CallbackState::default();
+            st.vars.insert("bsnes_region".to_string(), CString::new("pal").unwrap());
+        });
+
+        let k1 = CString::new("bsnes_crop_overscan").unwrap();
+        let v1 = CString::new("Crop Overscan; disabled|enabled").unwrap();
+        let k2 = CString::new("bsnes_region").unwrap();
+        let v2 = CString::new("Region; auto|ntsc|pal").unwrap();
+        let vars = [
+            RetroVariable { key: k1.as_ptr(), value: v1.as_ptr() },
+            RetroVariable { key: k2.as_ptr(), value: v2.as_ptr() },
+            RetroVariable { key: std::ptr::null(), value: std::ptr::null() },
+        ];
+        unsafe {
+            assert!(on_environment(RETRO_ENVIRONMENT_SET_VARIABLES, vars.as_ptr() as *mut c_void));
+            let mut q1 = RetroVariable { key: k1.as_ptr(), value: std::ptr::null() };
+            assert!(on_environment(RETRO_ENVIRONMENT_GET_VARIABLE, &mut q1 as *mut _ as *mut c_void));
+            assert_eq!(CStr::from_ptr(q1.value).to_str().unwrap(), "disabled");
+
+            let mut q2 = RetroVariable { key: k2.as_ptr(), value: std::ptr::null() };
+            assert!(on_environment(RETRO_ENVIRONMENT_GET_VARIABLE, &mut q2 as *mut _ as *mut c_void));
+            assert_eq!(CStr::from_ptr(q2.value).to_str().unwrap(), "pal");
+
+            assert!(!on_environment(RETRO_ENVIRONMENT_SET_ROTATION, std::ptr::null_mut()));
+        }
     }
 }

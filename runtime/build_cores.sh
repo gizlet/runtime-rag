@@ -8,7 +8,8 @@ trap 'teardown_forky_sysroot "$sysroot"' EXIT
 setup_forky_sysroot "$sysroot" /in/debs
 
 src_root="$sysroot/tmp/core-src"
-mkdir -p "$src_root/nestopia" "$src_root/gambatte" "$src_root/mgba" "$src_root/libinih"
+mkdir -p "$src_root/nestopia" "$src_root/gambatte" "$src_root/mgba" "$src_root/libinih" \
+         "$src_root/bsnes" "$src_root/pce" "$src_root/wswan"
 
 # Unpack and apply --fuzz=0 patches in the bookworm host VM (which has tar/xz/patch).
 tar -xzf /in/sources/nestopia-d071ee07.tar.gz --strip-components=1 -C "$src_root/nestopia"
@@ -19,6 +20,16 @@ patch --batch -d "$src_root/gambatte" -p1 --fuzz=0 < /in/patches/gambatte-gizlet
 
 tar -xJf /in/sources/mgba_0.10.5+dfsg.orig.tar.xz --strip-components=1 -C "$src_root/mgba"
 patch --batch -d "$src_root/mgba" -p1 --fuzz=0 < /in/patches/mgba-gizlet-layers.patch
+
+tar -xJf /in/sources/libretro-bsnes-mercury_094+git20220807.orig.tar.xz --strip-components=1 -C "$src_root/bsnes"
+patch --batch -d "$src_root/bsnes" -p1 --fuzz=0 < /in/patches/bsnes-mercury-gizlet-layers.patch
+
+# Beetle PCE Fast orig tarball has no leading top-level directory (strip_components = 0).
+tar -xzf /in/sources/libretro-beetle-pce-fast_0.9.38.7+git20160609.orig.tar.gz -C "$src_root/pce"
+patch --batch -d "$src_root/pce" -p1 --fuzz=0 < /in/patches/beetle-pce-fast-gizlet-layers.patch
+
+tar -xJf /in/sources/libretro-beetle-wswan_0.9.35.1+git20260420.orig.tar.xz --strip-components=1 -C "$src_root/wswan"
+patch --batch -d "$src_root/wswan" -p1 --fuzz=0 < /in/patches/beetle-wswan-gizlet-layers.patch
 
 tar -xzf /in/sources/libinih_63.orig.tar.gz --strip-components=1 -C "$src_root/libinih"
 mkdir -p "$src_root/mgba/src/third-party/inih"
@@ -121,7 +132,10 @@ chroot "$sysroot" /usr/bin/env -i \
                  "$stage/usr/share/doc/nestopia" \
                  "$stage/usr/share/doc/gambatte" \
                  "$stage/usr/share/doc/mgba" \
-                 "$stage/usr/share/doc/libinih"
+                 "$stage/usr/share/doc/libinih" \
+                 "$stage/usr/share/doc/bsnes-mercury" \
+                 "$stage/usr/share/doc/beetle-pce-fast" \
+                 "$stage/usr/share/doc/beetle-wswan"
 
         # 1. Nestopia (NES/FC)
         make -C /tmp/core-src/nestopia/libretro -j"$jobs" platform=unix \
@@ -147,6 +161,28 @@ chroot "$sysroot" /usr/bin/env -i \
             "$stage/usr/lib/aarch64-linux-gnu/libretro/mgba_libretro.so"
         install -m 0644 /tmp/core-src/mgba/LICENSE "$stage/usr/share/doc/mgba/copyright"
         install -m 0644 /tmp/core-src/libinih/LICENSE.txt "$stage/usr/share/doc/libinih/copyright"
+
+        # 4. bsnes-mercury Performance (SNES / SFC)
+        make -C /tmp/core-src/bsnes -j"$jobs" platform=unix PROFILE=performance \
+            CPPFLAGS="-I/in/include -O3"
+        strip --strip-unneeded /tmp/core-src/bsnes/bsnes_mercury_performance_libretro.so
+        install -m 0755 /tmp/core-src/bsnes/bsnes_mercury_performance_libretro.so \
+            "$stage/usr/lib/aarch64-linux-gnu/libretro/bsnes_mercury_performance_libretro.so"
+        install -m 0644 /in/licenses/bsnes-mercury-copyright "$stage/usr/share/doc/bsnes-mercury/copyright"
+
+        # 5. Beetle PCE Fast (PC Engine / TurboGrafx-16)
+        make -C /tmp/core-src/pce -j"$jobs" platform=unix CPPFLAGS="-I/in/include"
+        strip --strip-unneeded /tmp/core-src/pce/mednafen_pce_fast_libretro.so
+        install -m 0755 /tmp/core-src/pce/mednafen_pce_fast_libretro.so \
+            "$stage/usr/lib/aarch64-linux-gnu/libretro/mednafen_pce_fast_libretro.so"
+        install -m 0644 /in/licenses/beetle-pce-fast-copyright "$stage/usr/share/doc/beetle-pce-fast/copyright"
+
+        # 6. Beetle WonderSwan (WS / WSC)
+        make -C /tmp/core-src/wswan -j"$jobs" platform=unix CPPFLAGS="-I/in/include"
+        strip --strip-unneeded /tmp/core-src/wswan/mednafen_wswan_libretro.so
+        install -m 0755 /tmp/core-src/wswan/mednafen_wswan_libretro.so \
+            "$stage/usr/lib/aarch64-linux-gnu/libretro/mednafen_wswan_libretro.so"
+        install -m 0644 /in/licenses/beetle-wswan-copyright "$stage/usr/share/doc/beetle-wswan/copyright"
 
         for so in "$stage/usr/lib/aarch64-linux-gnu/libretro"/*_libretro.so; do
             readelf -h "$so" | grep -q "Machine:.*AArch64"

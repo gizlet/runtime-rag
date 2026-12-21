@@ -80,12 +80,21 @@ for required in \
     usr/share/doc/gambatte/copyright \
     usr/share/doc/mgba/copyright \
     usr/share/doc/libinih/copyright \
+    usr/share/doc/bsnes-mercury/copyright \
+    usr/share/doc/beetle-pce-fast/copyright \
+    usr/share/doc/beetle-wswan/copyright \
     usr/lib/aarch64-linux-gnu/libretro/nestopia_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/gambatte_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mgba_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/bsnes_mercury_performance_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/mednafen_pce_fast_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/mednafen_wswan_libretro.so \
     usr/share/libretro/info/nestopia_libretro.info \
     usr/share/libretro/info/gambatte_libretro.info \
-    usr/share/libretro/info/mgba_libretro.info; do
+    usr/share/libretro/info/mgba_libretro.info \
+    usr/share/libretro/info/bsnes_mercury_performance_libretro.info \
+    usr/share/libretro/info/mednafen_pce_fast_libretro.info \
+    usr/share/libretro/info/mednafen_wswan_libretro.info; do
     [ -e "$runtime/$required" ] || { echo "ERROR: missing $required in runtime" >&2; exit 1; }
 done
 

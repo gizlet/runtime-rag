@@ -11,6 +11,9 @@ Coexists independently alongside `io.gizlet.runtime-retroarch` while sharing `/s
 | NES / FC | `nestopia` | `.nes`, `.fds`, `.unf`, `.unif` | GPL-2.0-or-later |
 | GB / GBC | `gambatte` | `.gb`, `.gbc` | GPL-2.0-or-later |
 | GBA | `mgba` | `.gba` | MPL-2.0 |
+| SNES / SFC | `bsnes_mercury_performance` | `.sfc`, `.smc` | GPL-3.0-or-later |
+| PCE / TG-16 | `beetle_pce_fast` | `.pce` | GPL-2.0-or-later |
+| WS / WSC | `beetle_wswan` | `.ws`, `.wsc` | GPL-2.0-or-later |
 
 *(ZIP archives containing any supported ROM are extracted transparently.)*
 
@@ -42,12 +45,12 @@ args = ["--core", "nestopia"]   # optional: inferred from the extension
 The runtime's entry is `bin/launch`:
 
 ```sh
-bin/launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba] [rag args...]]
+bin/launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan] [rag args...]]
 ```
 
-Without `--core`, `.nes`/`.fds`/`.unf`/`.unif` select nestopia, `.gb`/`.gbc` gambatte and `.gba` mgba; for a `.zip`, `rag` picks the core itself. Other args after `--` go to `rag run` (for example `--mode hd2d-dynamic`). The launcher runs `rag` in a container with the content read-only at `/run/content` and the save directory at `/save`; system libraries and raylib come from Runtime 1, and `/run/pipewire` is bound read-only when present with `PIPEWIRE_*`/`SPA_PLUGIN_DIR` pointing into Runtime 1. Field rules for runner-based apps: [runtimes.md](https://github.com/gizlet/skill/blob/main/skills/gizlet-dev/references/runtimes.md).
+Without `--core`, `.nes`/`.fds`/`.unf`/`.unif` select nestopia, `.gb`/`.gbc` gambatte, `.gba` mgba, `.sfc`/`.smc` bsnes_mercury_performance, `.pce` beetle_pce_fast and `.ws`/`.wsc` beetle_wswan; for a `.zip`, `rag` picks the core itself. Other args after `--` go to `rag run` (for example `--mode hd2d-dynamic`). The launcher runs `rag` in a container with the content read-only at `/run/content` and the save directory at `/save`; system libraries and raylib come from Runtime 1, and `/run/pipewire` is bound read-only when present with `PIPEWIRE_*`/`SPA_PLUGIN_DIR` pointing into Runtime 1. Field rules for runner-based apps: [runtimes.md](https://github.com/gizlet/skill/blob/main/skills/gizlet-dev/references/runtimes.md).
 
-`runtime.sqfs` contains `bin/launch`, `usr/bin/rag`, the three patched cores in `usr/lib/aarch64-linux-gnu/libretro/` with their `.info` files in `usr/share/libretro/info/`, and license files under `usr/share/doc/`. It ships no system libraries.
+`runtime.sqfs` contains `bin/launch`, `usr/bin/rag`, the six patched cores in `usr/lib/aarch64-linux-gnu/libretro/` with their `.info` files in `usr/share/libretro/info/`, and license files under `usr/share/doc/`. It ships no system libraries.
 
 Invariants for contributors (container, Runtime 1 sharing, budgets, build): [AGENTS.md](AGENTS.md).
 

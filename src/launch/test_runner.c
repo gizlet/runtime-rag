@@ -48,6 +48,41 @@ int main(void) {
     assert(parse_cli_args(4, argv6, &env, &cmd, err, sizeof(err)) == 0);
     assert(cmd.run.core_name == NULL);
 
+    const char *argv7[] = {"run", "--dir=/roms", "--entry=game.sfc", "--save=/s"};
+    assert(parse_cli_args(4, argv7, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "bsnes_mercury_performance") == 0);
+
+    const char *argv8[] = {"run", "--dir=/roms", "--entry=game.smc", "--save=/s"};
+    assert(parse_cli_args(4, argv8, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "bsnes_mercury_performance") == 0);
+
+    const char *argv9[] = {"run", "--dir=/roms", "--entry=game.pce", "--save=/s"};
+    assert(parse_cli_args(4, argv9, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "beetle_pce_fast") == 0);
+
+    const char *argv10[] = {"run", "--dir=/roms", "--entry=game.ws", "--save=/s"};
+    assert(parse_cli_args(4, argv10, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "beetle_wswan") == 0);
+
+    const char *argv11[] = {"run", "--dir=/roms", "--entry=game.wsc", "--save=/s"};
+    assert(parse_cli_args(4, argv11, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "beetle_wswan") == 0);
+
+    const char *argv12[] = {"run", "--dir=/roms", "--entry=pack.zip", "--save=/s", "--", "--core=snes"};
+    assert(parse_cli_args(6, argv12, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "bsnes_mercury_performance") == 0);
+
+    const char *argv13[] = {"run", "--dir=/roms", "--entry=pack.zip", "--save=/s", "--", "--core=mednafen_pce_fast_libretro.so"};
+    assert(parse_cli_args(6, argv13, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "beetle_pce_fast") == 0);
+
+    const char *argv14[] = {"run", "--dir=/roms", "--entry=pack.zip", "--save=/s", "--", "--core=wswan"};
+    assert(parse_cli_args(6, argv14, &env, &cmd, err, sizeof(err)) == 0);
+    assert(strcmp(cmd.run.core_name, "beetle_wswan") == 0);
+
+    const char *argv15[] = {"run", "--dir=/roms", "--entry=game.sfc", "--save=/s", "--", "--core", "snes9x"};
+    assert(parse_cli_args(7, argv15, &env, &cmd, err, sizeof(err)) != 0);
+
     puts("test_runner: all CLI tests passed");
     return 0;
 }
