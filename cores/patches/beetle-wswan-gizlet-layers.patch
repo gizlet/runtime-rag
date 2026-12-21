@@ -1,3 +1,15 @@
+--- a/mednafen/msvc_compat.h
++++ b/mednafen/msvc_compat.h
+@@ -32,7 +32,9 @@
+ #endif
+ #endif
+ 
++#if _MSC_VER < 1900
+ #define snprintf _snprintf
++#endif
+ #define strtoll _strtoi64
+ #define strtoull _strtoui64
+ #define strcasecmp _stricmp
 --- a/mednafen/wswan/gfx.c
 +++ b/mednafen/wswan/gfx.c
 @@ -28,6 +28,51 @@

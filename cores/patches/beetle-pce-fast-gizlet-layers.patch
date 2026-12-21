@@ -24,6 +24,51 @@
     FLAGS += -DNEED_TREMOR
  endif
  
+--- a/mednafen/mednafen-types.h
++++ b/mednafen/mednafen-types.h
+@@ -33,7 +33,9 @@
+   #define MDFN_NOWARN_UNUSED __attribute__((unused))
+ 
+ #elif defined(_MSC_VER)
++#if _MSC_VER < 1800
+ #define roundf(in) (in >= 0.0f ? floorf(in + 0.5f) : ceilf(in - 0.5f))
++#endif
+   #define INLINE inline
+   #define NO_INLINE
+ #define MDFN_LIKELY(n) ((n) != 0)
+--- a/mednafen/msvc_compat.h
++++ b/mednafen/msvc_compat.h
+@@ -32,7 +32,9 @@
+ #endif
+ #endif
+ 
++#if _MSC_VER < 1900
+ #define snprintf _snprintf
++#endif
+ #define strtoll _strtoi64
+ #define strtoull _strtoui64
+ #define strcasecmp _stricmp
+@@ -40,8 +42,10 @@
+ #define strdup _strdup
+ #define lseek _lseek
+ 
++#if (_MSC_VER < 1310)
+ #include <tchar.h>
+ #define strlen _tcslen
++#endif
+ 
+ # define S_IRUSR  S_IREAD                      /* read, user */
+ # define S_IWUSR  S_IWRITE                     /* write, user */
+@@ -53,7 +57,9 @@
+ #pragma warning(disable : 4146)
+ #pragma warning(disable : 4267)
+ 
++#if _MSC_VER < 1800
+ #define roundf(in) (in >= 0.0f ? floorf(in + 0.5f) : ceilf(in - 0.5f))
++#endif
+ 
+ #ifndef PATH_MAX
+ #define PATH_MAX MAX_PATH
 --- a/mednafen/pce_fast/vdc.cpp
 +++ b/mednafen/pce_fast/vdc.cpp
 @@ -32,6 +32,42 @@
