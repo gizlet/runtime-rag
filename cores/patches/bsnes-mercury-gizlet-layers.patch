@@ -36,6 +36,170 @@
    #define dllexport __declspec(dllexport)
  #else
  #ifdef __APPLE__
+@@ -58,6 +59,12 @@
+ #if defined(_MSC_VER)
+   #pragma warning(disable:4996)  //disable libc "deprecation" warnings
+   #define va_copy(dest, src) ((dest) = (src))
++  #if !defined(F_OK)
++    #define F_OK 0
++  #endif
++  #if !defined(S_ISREG)
++    #define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
++  #endif
+ #endif
+ 
+ #if defined(_WIN32)
+--- a/nall/http.hpp
++++ b/nall/http.hpp
+@@ -12,6 +12,7 @@
+   #include <windows.h>
+ #endif
+ 
++#include <vector>
+ #include <nall/platform.hpp>
+ #include <nall/string.hpp>
+ 
+@@ -107,11 +108,11 @@
+         capacity += length;
+         data = (uint8_t*)realloc(data, capacity);
+ 
+-        char buffer[length];
++        std::vector<char> buffer(length);
+         while(length) {
+-          int packetlength = recv(serversocket, buffer, length, 0);
++          int packetlength = recv(serversocket, buffer.data(), length, 0);
+           if(packetlength <= 0) break;
+-          memcpy(data + size, buffer, packetlength);
++          memcpy(data + size, buffer.data(), packetlength);
+           size += packetlength;
+           length -= packetlength;
+         }
+--- a/nall/dsp/resample/nearest.hpp
++++ b/nall/dsp/resample/nearest.hpp
+@@ -20,8 +20,8 @@
+ }
+ 
+ void ResampleNearest::sample() {
++  std::vector<real> channel(dsp.settings.channels);
+   while(fraction <= 1.0) {
+-    real channel[dsp.settings.channels];
+ 
+     for(unsigned n = 0; n < dsp.settings.channels; n++) {
+       real a = dsp.buffer.read(n, -1);
+@@ -32,7 +32,7 @@
+       channel[n] = mu < 0.5 ? a : b;
+     }
+ 
+-    dsp.write(channel);
++    dsp.write(channel.data());
+     fraction += step;
+   }
+ 
+--- a/nall/dsp/resample/linear.hpp
++++ b/nall/dsp/resample/linear.hpp
+@@ -20,8 +20,8 @@
+ }
+ 
+ void ResampleLinear::sample() {
++  std::vector<real> channel(dsp.settings.channels);
+   while(fraction <= 1.0) {
+-    real channel[dsp.settings.channels];
+ 
+     for(unsigned n = 0; n < dsp.settings.channels; n++) {
+       real a = dsp.buffer.read(n, -1);
+@@ -32,7 +32,7 @@
+       channel[n] = a * (1.0 - mu) + b * mu;
+     }
+ 
+-    dsp.write(channel);
++    dsp.write(channel.data());
+     fraction += step;
+   }
+ 
+--- a/nall/dsp/resample/cosine.hpp
++++ b/nall/dsp/resample/cosine.hpp
+@@ -20,8 +20,8 @@
+ }
+ 
+ void ResampleCosine::sample() {
++  std::vector<real> channel(dsp.settings.channels);
+   while(fraction <= 1.0) {
+-    real channel[dsp.settings.channels];
+ 
+     for(unsigned n = 0; n < dsp.settings.channels; n++) {
+       real a = dsp.buffer.read(n, -1);
+@@ -33,7 +33,7 @@
+       channel[n] = a * (1.0 - mu) + b * mu;
+     }
+ 
+-    dsp.write(channel);
++    dsp.write(channel.data());
+     fraction += step;
+   }
+ 
+--- a/nall/dsp/resample/cubic.hpp
++++ b/nall/dsp/resample/cubic.hpp
+@@ -20,8 +20,8 @@
+ }
+ 
+ void ResampleCubic::sample() {
++  std::vector<real> channel(dsp.settings.channels);
+   while(fraction <= 1.0) {
+-    real channel[dsp.settings.channels];
+ 
+     for(unsigned n = 0; n < dsp.settings.channels; n++) {
+       real a = dsp.buffer.read(n, -3);
+@@ -39,7 +39,7 @@
+       channel[n] = A * (mu * 3) + B * (mu * 2) + C * mu + D;
+     }
+ 
+-    dsp.write(channel);
++    dsp.write(channel.data());
+     fraction += step;
+   }
+ 
+--- a/nall/dsp/resample/hermite.hpp
++++ b/nall/dsp/resample/hermite.hpp
+@@ -20,8 +20,8 @@
+ }
+ 
+ void ResampleHermite::sample() {
++  std::vector<real> channel(dsp.settings.channels);
+   while(fraction <= 1.0) {
+-    real channel[dsp.settings.channels];
+ 
+     for(unsigned n = 0; n < dsp.settings.channels; n++) {
+       real a = dsp.buffer.read(n, -3);
+@@ -51,7 +51,7 @@
+       channel[n] = (a0 * b) + (a1 * m0) + (a2 * m1) + (a3 * c);
+     }
+ 
+-    dsp.write(channel);
++    dsp.write(channel.data());
+     fraction += step;
+   }
+ 
+--- a/nall/dsp/resample/average.hpp
++++ b/nall/dsp/resample/average.hpp
+@@ -49,8 +49,8 @@
+ }
+ 
+ void ResampleAverage::sampleLinear() {
++  std::vector<real> channel(dsp.settings.channels);
+   while(fraction <= 1.0) {
+-    real channel[dsp.settings.channels];
+ 
+     for(unsigned n = 0; n < dsp.settings.channels; n++) {
+       real a = dsp.buffer.read(n, -1);
+@@ -61,7 +61,7 @@
+       channel[n] = a * (1.0 - mu) + b * mu;
+     }
+ 
+-    dsp.write(channel);
++    dsp.write(channel.data());
+     fraction += step;
+   }
+ 
 --- a/sfc/alt/ppu-performance/ppu.cpp
 +++ b/sfc/alt/ppu-performance/ppu.cpp
 @@ -1,5 +1,19 @@
