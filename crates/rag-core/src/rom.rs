@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-/// Maximum decompressed ROM size accepted into memory (64 MiB covers all NES/GB/GBC/GBA ROMs).
+/// Maximum decompressed ROM size accepted into memory (64 MiB covers all NES/GB/GBC/GBA/SNES/PCE/WS ROMs).
 pub const MAX_ROM_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -34,8 +34,8 @@ impl LoadedRom {
 }
 
 /// Load a ROM from disk. If the file is a `.zip` archive, extracts the first
-/// supported ROM entry (`.nes`, `.fds`, `.unf`, `.unif`, `.gb`, `.gbc`, `.gba`),
-/// optionally filtered by `preferred_core`.
+/// supported ROM entry (`.nes`, `.fds`, `.unf`, `.unif`, `.gb`, `.gbc`, `.gba`,
+/// `.sfc`, `.smc`, `.pce`, `.ws`, `.wsc`), optionally filtered by `preferred_core`.
 pub fn load_rom_file(path: &Path, preferred_core: Option<CoreId>) -> Result<LoadedRom, String> {
     let raw = fs::read(path).map_err(|e| format!("failed to read ROM {}: {e}", path.display()))?;
     load_rom_bytes(path, raw, preferred_core)
@@ -111,7 +111,7 @@ fn extract_zip_rom(
 
     let (idx, inner_name, core) = chosen.ok_or_else(|| {
         format!(
-            "ZIP archive {} contains no supported ROM (.nes/.fds/.unf/.gb/.gbc/.gba)",
+            "ZIP archive {} contains no supported ROM (.nes/.fds/.unf/.gb/.gbc/.gba/.sfc/.smc/.pce/.ws/.wsc)",
             source_path.display()
         )
     })?;
@@ -225,6 +225,27 @@ mod tests {
         assert_eq!(loaded.filename, "mario.nes");
         assert_eq!(loaded.inferred_core, Some(CoreId::Nestopia));
         assert_eq!(&loaded.data[0..4], b"NES\x1a");
+    }
+
+    #[test]
+    fn loads_zipped_snes_pce_wswan_roms() {
+        for (inner, expected) in [
+            ("game.sfc", CoreId::BsnesMercuryPerformance),
+            ("game.pce", CoreId::BeetlePceFast),
+            ("game.wsc", CoreId::BeetleWswan),
+        ] {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut buf);
+                let opts = zip::write::SimpleFileOptions::default();
+                zw.start_file(inner, opts).unwrap();
+                zw.write_all(&[0u8; 64]).unwrap();
+                zw.finish().unwrap();
+            }
+            let loaded = load_rom_bytes(Path::new("pack.zip"), buf.into_inner(), None).unwrap();
+            assert_eq!(loaded.filename, inner);
+            assert_eq!(loaded.inferred_core, Some(expected));
+        }
     }
 
     #[test]

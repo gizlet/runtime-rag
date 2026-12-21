@@ -29,7 +29,7 @@ typedef struct {
     const char *dir;
     const char *entry;
     const char *save;
-    const char *core_name; /* canonical: "nestopia", "gambatte", "mgba", or NULL (auto) */
+    const char *core_name; /* canonical core name, or NULL (auto) */
     const char *pass_args[MAX_PASS_ARGS];
     size_t pass_count;
     EnvConfig env;

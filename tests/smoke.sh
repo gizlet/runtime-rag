@@ -3,8 +3,8 @@
 # namespaces on ARM64 Linux):
 #   1. Unpacks runtime.sqfs and asserts zero duplicate system libraries (incl. libraylib)
 #   2. Assembles a Runtime 1 fixture from pinned forky (20261208T000000Z) .debs + @gizlet_os//runtime:raylib
-#   3. Verifies dynamic linking of /usr/bin/rag and all 3 patched cores against Runtime 1
-#   4. Runs QEMU Cortex-A35 120-frame headless smoke tests across NES, GB, GBC, GBA
+#   3. Verifies dynamic linking of /usr/bin/rag and all 6 patched cores against Runtime 1
+#   4. Runs QEMU Cortex-A35 120-frame headless smoke tests across NES, GB, GBC, GBA, SNES, PCE, WS, WSC
 #   5. Runs bin/launch run --dir --entry --save -- --core ... --headless end-to-end
 #      (GIZLET_RUNNER_ROOT, read-only --dir, isolated --save, GIZLET_INPUT_CONFIG staging,
 #       SIGTERM cleanup, and UID 20001 + noatime unprivileged test)
@@ -94,7 +94,7 @@ qemu_bin="$qemu_unpack/usr/bin/qemu-aarch64"
 [ -x "$qemu_bin" ] || fail "missing qemu-aarch64 from qemu-user deb"
 cpu="$qemu_bin -cpu cortex-a35"
 
-step "Verify dynamic linking of usr/bin/rag and all 3 patched cores against Runtime 1"
+step "Verify dynamic linking of usr/bin/rag and all 6 patched cores against Runtime 1"
 lib_path="$rt1/lib:$rootfs/usr/lib/aarch64-linux-gnu"
 ld_so="$rt1/lib/ld-linux-aarch64.so.1"
 cores_dir="$rootfs/usr/lib/aarch64-linux-gnu/libretro"
@@ -124,7 +124,7 @@ for core in "$cores_dir"/*_libretro.so; do
     [ -f "$info" ] || fail "missing core info $info"
 done
 
-step "QEMU Cortex-A35 120-frame headless smoke tests across NES, GB, GBC, GBA"
+step "QEMU Cortex-A35 120-frame headless smoke tests across NES, GB, GBC, GBA, SNES, PCE, WS, WSC"
 $cpu "$launch_bin" --version | grep -q 'io\.gizlet\.runtime-rag' || fail "launch --version failed under QEMU"
 $cpu "$launch_bin" --help 2>&1 | grep -q 'usage: launch run' || fail "launch --help failed under QEMU"
 
@@ -161,6 +161,40 @@ run_core_qemu nestopia test.nes
 run_core_qemu gambatte test.gb
 run_core_qemu gambatte test.gbc
 run_core_qemu mgba test.gba
+run_core_qemu bsnes_mercury_performance test.sfc
+run_core_qemu beetle_pce_fast test.pce
+run_core_qemu beetle_wswan test.ws
+run_core_qemu beetle_wswan test.wsc
+
+step "QEMU Cortex-A35 HD-2D layer callback smoke tests for new cores (SNES, PCE, WS, WSC)"
+run_core_layers_qemu() {
+    core_name=$1
+    rom_name=$2
+    save_sub="$work/qemu-layers-$rom_name"
+    log_file="$work/qemu-layers-${rom_name}.log"
+    mkdir -p "$save_sub"
+    if ! $rag_run run --headless --core "$core_name" --cores-dir "$cores_dir" \
+        --save "$save_sub" --mode=hd2d-dynamic --max-frames 30 --no-auto-resume --verbose \
+        "$roms/$rom_name" > "$log_file" 2>&1; then
+        cat "$log_file" >&2
+        fail "$core_name HD-2D layer test failed on $rom_name under QEMU Cortex-A35"
+    fi
+    grep -q 'Content ran for 30 frames' "$log_file" || {
+        cat "$log_file" >&2
+        fail "$core_name did not complete 30 HD-2D frames on $rom_name"
+    }
+    grep -Fq 'Mode: hd2d-dynamic' "$log_file" || fail "unexpected HD-2D mode for $rom_name"
+    grep -Eq 'Layers: [1-9][0-9]* slices' "$log_file" || {
+        cat "$log_file" >&2
+        fail "$core_name emitted 0 layer slices in hd2d-dynamic on $rom_name"
+    }
+    echo "QEMU Cortex-A35 HD-2D ok: $core_name -> $rom_name (30 frames)"
+}
+
+run_core_layers_qemu bsnes_mercury_performance test.sfc
+run_core_layers_qemu beetle_pce_fast test.pce
+run_core_layers_qemu beetle_wswan test.ws
+run_core_layers_qemu beetle_wswan test.wsc
 
 step "End-to-end bin/launch run --dir --entry --save -- --core nestopia --headless"
 content=$work/content

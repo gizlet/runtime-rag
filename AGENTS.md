@@ -1,10 +1,10 @@
 # runtime-rag
 
-`io.gizlet.runtime-rag` (RAG · Retro Again): a Rust + raylib libretro frontend with patched `nestopia`, `gambatte` and `mgba` cores, packaged for Gizlet OS as a Schema 3 `kind = "runtime"` package (`runtime = 1`, `entry = "bin/launch"`, `rootfs = "runtime.sqfs"`, target `aarch64-unknown-linux-gnu`). The same `rag` crates also build for macOS (arm64/x64), Windows x64 and WASM (`wasm32-unknown-emscripten`). See [README.md](README.md) for details.
+`io.gizlet.runtime-rag` (RAG · Retro Again): a Rust + raylib libretro frontend with patched `nestopia`, `gambatte`, `mgba`, `bsnes_mercury_performance`, `beetle_pce_fast` and `beetle_wswan` cores, packaged for Gizlet OS as a Schema 3 `kind = "runtime"` package (`runtime = 1`, `entry = "bin/launch"`, `rootfs = "runtime.sqfs"`, target `aarch64-unknown-linux-gnu`). The same `rag` crates also build for macOS (arm64/x64), Windows x64 and WASM (`wasm32-unknown-emscripten`, currently shipping the `nes`/`gb`/`gba` templates). See [README.md](README.md) for details.
 
 ## Runner contract
-`bin/launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba] [rag args...]]` (`src/launch/cli.c`)
-- `--entry` must be a relative POSIX path with no empty, `.` or `..` segments. Without `--core`, the core comes from the extension: `.nes/.fds/.unf/.unif` → nestopia, `.gb/.gbc` → gambatte, `.gba` → mgba. For `.zip`, `rag` picks the core itself. Other args after `--` go to `/usr/bin/rag run --save /save ... /run/content/<entry>`.
+`bin/launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan] [rag args...]]` (`src/launch/cli.c`)
+- `--entry` must be a relative POSIX path with no empty, `.` or `..` segments. Without `--core`, the core comes from the extension: `.nes/.fds/.unf/.unif` → nestopia, `.gb/.gbc` → gambatte, `.gba` → mgba, `.sfc/.smc` → bsnes_mercury_performance, `.pce` → beetle_pce_fast, `.ws/.wsc` → beetle_wswan. For `.zip`, `rag` picks the core itself. Other args after `--` go to `/usr/bin/rag run --save /save ... /run/content/<entry>`.
 - Reads `GIZLET_PAYLOAD_ROOT`/`GIZLET_APP_DIR` (fallback for `--dir`), `GIZLET_SAVE_DIR` (fallback for `--save`), `GIZLET_RUNTIME_1`, `GIZLET_RUNNER_ROOT`/`GIZLET_ROOTFS`, `GIZLET_APP_ID`, `GIZLET_LANG`, `GIZLET_SWAP_AB`, `GIZLET_INPUT_CONFIG` and `GIZLET_FONT_DIR`. Inside the container, `GIZLET_INPUT_CONFIG` is copied to `/run/rag/input.json`. `GIZLET_FONT_DIR` is bind-mounted read-only at `/run/rag/fonts`; without it, the launcher uses Runtime 1's `share/fonts`.
 
 ## Invariants

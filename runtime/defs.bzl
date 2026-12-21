@@ -59,6 +59,8 @@ def _rag_cores_impl(ctx):
         inputs[src] = "sources/" + src.basename
     for patch in ctx.files.patches:
         inputs[patch] = "patches/" + patch.basename
+    for lic in ctx.files.copyright_files:
+        inputs[lic] = "licenses/" + lic.basename
     krun_action(
         ctx,
         root_disk = ctx.file.root,
@@ -79,6 +81,7 @@ rag_cores = rule(
         "build_debs": attr.label(mandatory = True, allow_files = [".deb"]),
         "source_files": attr.label(mandatory = True, allow_files = True),
         "patches": attr.label_list(mandatory = True, allow_files = [".patch"]),
+        "copyright_files": attr.label_list(allow_files = True, default = []),
         "layers_h": attr.label(mandatory = True, allow_single_file = [".h"]),
         "out": attr.output(mandatory = True),
         "root": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),

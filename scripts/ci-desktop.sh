@@ -75,6 +75,9 @@ and supporting libraries. Complete license texts are included under `licenses/`.
 | Gambatte (`cores/gambatte_libretro.*`) | GPL-2.0-or-later | `licenses/gambatte-GPL-2.0.txt` |
 | mGBA (`cores/mgba_libretro.*`) | MPL-2.0 | `licenses/mgba-MPL-2.0.txt` |
 | libinih (bundled in mGBA) | BSD-3-Clause | `licenses/libinih-BSD-3-Clause.txt` |
+| bsnes-mercury Performance (`cores/bsnes_mercury_performance_libretro.*`) | GPL-3.0-or-later | `licenses/bsnes-mercury-copyright.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
+| Beetle PCE Fast (`cores/mednafen_pce_fast_libretro.*`) | GPL-2.0-or-later | `licenses/beetle-pce-fast-copyright.txt`, `licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
+| Beetle WonderSwan (`cores/mednafen_wswan_libretro.*`, NEC V30MZ by Bryan McPhail) | GPL-2.0-or-later | `licenses/beetle-wswan-copyright.txt`, `licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
 | raylib 6.0 | zlib/libpng | `licenses/raylib-ZLIB.txt` |
 | gizlet/rayui | MIT | `licenses/rayui-MIT.txt` |
 | gizlet/device-input | MIT | `licenses/gizlet-device-input-MIT.txt` |
@@ -101,7 +104,7 @@ PY
     fi
     cp "target/$target/release/$bin_name" "$stage/$bin_name"
 
-    # Run native 120-frame headless smoke across all 3 cores if this target matches the runner host!
+    # Run native 120-frame headless smoke across all 6 cores if this target matches the runner host!
     can_run=0
     case "$host_os/$host_arch:$target" in
         Darwin/arm64:aarch64-apple-darwin) can_run=1 ;;
@@ -117,7 +120,15 @@ PY
         "$python" tests/make_roms.py "$smoke_dir/roms"
         RAG_CORES_DIR="$stage/cores" RAG_SMOKE_DIR="$smoke_dir" \
             cargo test --locked --test display_mode -- --ignored
-        for pair in "nestopia:test.nes" "gambatte:test.gb" "gambatte:test.gbc" "mgba:test.gba"; do
+        for pair in \
+            "nestopia:test.nes" \
+            "gambatte:test.gb" \
+            "gambatte:test.gbc" \
+            "mgba:test.gba" \
+            "bsnes_mercury_performance:test.sfc" \
+            "beetle_pce_fast:test.pce" \
+            "beetle_wswan:test.ws" \
+            "beetle_wswan:test.wsc"; do
             core=${pair%%:*}
             rom=${pair#*:}
             "$stage/$bin_name" run --headless --core "$core" --cores-dir "$stage/cores" \

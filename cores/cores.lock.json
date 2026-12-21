@@ -37,6 +37,48 @@
       ],
       "sha256": "8aee6705d2dd0fa1cbfdba2c2c475f630001d855b384849a1a6288e9aa376680",
       "patch": "cores/patches/mgba-gizlet-layers.patch"
+    },
+    {
+      "name": "bsnes_mercury_performance",
+      "system": "SNES / SFC",
+      "version": "094+git20220807-9",
+      "license": "GPL-3.0-or-later",
+      "filename": "libretro-bsnes-mercury_094+git20220807.orig.tar.xz",
+      "strip_components": 1,
+      "urls": [
+        "https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/libr/libretro-bsnes-mercury/libretro-bsnes-mercury_094%2Bgit20220807.orig.tar.xz",
+        "https://deb.debian.org/debian/pool/main/libr/libretro-bsnes-mercury/libretro-bsnes-mercury_094%2Bgit20220807.orig.tar.xz"
+      ],
+      "sha256": "f74feb020dcda04799cfc08c0ae87ccac8a0b7584714be5615de951aafa8cce4",
+      "patch": "cores/patches/bsnes-mercury-gizlet-layers.patch"
+    },
+    {
+      "name": "beetle_pce_fast",
+      "system": "PCE / TG-16",
+      "version": "0.9.38.7+git20160609-2",
+      "license": "GPL-2.0-or-later",
+      "filename": "libretro-beetle-pce-fast_0.9.38.7+git20160609.orig.tar.gz",
+      "strip_components": 0,
+      "urls": [
+        "https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/libr/libretro-beetle-pce-fast/libretro-beetle-pce-fast_0.9.38.7%2Bgit20160609.orig.tar.gz",
+        "https://deb.debian.org/debian/pool/main/libr/libretro-beetle-pce-fast/libretro-beetle-pce-fast_0.9.38.7%2Bgit20160609.orig.tar.gz"
+      ],
+      "sha256": "e0dd57296666a201f138d8ad87ec747fb5153b564346eb30365105f868ba94b6",
+      "patch": "cores/patches/beetle-pce-fast-gizlet-layers.patch"
+    },
+    {
+      "name": "beetle_wswan",
+      "system": "WS / WSC",
+      "version": "0.9.35.1+git20260420-1",
+      "license": "GPL-2.0-or-later",
+      "filename": "libretro-beetle-wswan_0.9.35.1+git20260420.orig.tar.xz",
+      "strip_components": 1,
+      "urls": [
+        "https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/libr/libretro-beetle-wswan/libretro-beetle-wswan_0.9.35.1%2Bgit20260420.orig.tar.xz",
+        "https://deb.debian.org/debian/pool/main/libr/libretro-beetle-wswan/libretro-beetle-wswan_0.9.35.1%2Bgit20260420.orig.tar.xz"
+      ],
+      "sha256": "9c653ee231a20b684fc93b5bdc6218cd422fbb84bdd90f8e193f43a99e352291",
+      "patch": "cores/patches/beetle-wswan-gizlet-layers.patch"
     }
   ],
   "bundled_deps": [
