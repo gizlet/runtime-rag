@@ -14,6 +14,6 @@ pub use core_id::CoreId;
 pub use libretro::{LayerFrame, LayerKind, LayerSlice, LibretroCore, VideoFrame};
 pub use saves::{
     DisplayModeId, GameMeta, GbPaletteId, Hd2dViewPreset, NesPaletteId, R2Action, RagConfig,
-    SaveStore, SlotInfo,
+    SaveStore, SlotInfo, WswanRotation,
 };
 pub use session::{EmulatorSession, PlayMode};

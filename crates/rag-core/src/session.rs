@@ -259,6 +259,11 @@ impl EmulatorSession {
             core.set_variable("nestopia_blargg_ntsc_filter", "disabled");
         } else if core_id == CoreId::Gambatte {
             core.set_variable("gambatte_gb_colorization", "disabled");
+        } else if core_id == CoreId::BeetleWswan {
+            core.set_variable(
+                "wswan_rotate_display",
+                config.wswan_rotation.wswan_option_value(),
+            );
         }
         core.set_layers_enabled(session_display_mode.unwrap_or(config.display_mode).is_hd2d());
 
@@ -352,6 +357,15 @@ impl EmulatorSession {
             self.core.set_variable(
                 "nestopia_palette",
                 self.config.nes_palette.nestopia_option_value(),
+            );
+        }
+    }
+
+    pub fn apply_wswan_rotation(&mut self) {
+        if self.core_id == CoreId::BeetleWswan {
+            self.core.set_variable(
+                "wswan_rotate_display",
+                self.config.wswan_rotation.wswan_option_value(),
             );
         }
     }

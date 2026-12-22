@@ -64,7 +64,7 @@
  
  static uint32 wsMonoPal[16][4];
  static uint32 wsColors[8];
-@@ -334,12 +379,29 @@
+@@ -334,6 +379,8 @@
     uint8		b_bg[256];
     uint8		b_bg_pal[256];
  
@@ -73,10 +73,10 @@
     if(!wsVMode)
        memset(b_bg, wsColors[BGColor&0xF]&0xF, 256);
     else
-    {
+@@ -341,6 +388,21 @@
        memset(&b_bg[0], BGColor & 0xF, 256);
        memset(&b_bg_pal[0], (BGColor>>4)  & 0xF, 256);
-+   }
+    }
 +   if(gizlet_rec)
 +   {
 +      uint32_t bd_raw = wsVMode
@@ -91,9 +91,10 @@
 +         gizlet_ws_spr_back[gizlet_row + l] = 0u;
 +         gizlet_ws_spr_front[gizlet_row + l] = 0u;
 +      }
-    }
++   }
     start_tile_n=(wsLine+BGYScroll)&0xff;/*First line*/
     map_a=(((uint32)(FGBGLoc&0xF))<<11)+((start_tile_n&0xfff8)<<3);
+    startindex = BGXScroll >> 3; /*First tile in row*/
 @@ -367,6 +429,11 @@
                    {
                       b_bg[adrbuf + x] = wsTileRow[x];
@@ -172,7 +173,7 @@
                 }
           }
           adrbuf += 8;
-@@ -538,6 +632,18 @@
+@@ -538,6 +632,19 @@
                             {
                                b_bg[xs + x + 7] = wsTileRow[x] | (b_bg[xs + x + 7] & 0x10);
                                b_bg_pal[xs + x + 7] = 8 + palette;
@@ -182,6 +183,7 @@
 +                                    uint32_t sr = gizlet_ws_px_to_rgba(ColorMap[wsCols[8 + palette][wsTileRow[x] & 0xF]], depth);
 +                                    if(as & 0x20) {
 +                                       gizlet_ws_spr_front[gizlet_row + (size_t)sx] = sr;
++                                       gizlet_ws_spr_back[gizlet_row + (size_t)sx] = 0u;
 +                                    } else {
 +                                       gizlet_ws_spr_back[gizlet_row + (size_t)sx] = sr;
 +                                       gizlet_ws_spr_front[gizlet_row + (size_t)sx] = 0u;
@@ -191,7 +193,7 @@
                             }
                          }
                       }
-@@ -563,6 +669,18 @@
+@@ -563,6 +670,19 @@
                             {
                                b_bg[xs + x + 7] = wsTileRow[x] | (b_bg[xs + x + 7] & 0x10);
                                b_bg_pal[xs + x + 7] = 8 + palette;
@@ -201,6 +203,7 @@
 +                                    uint32_t sr = gizlet_ws_px_to_rgba(ColorMap[wsCols[8 + palette][wsTileRow[x] & 0xF]], depth);
 +                                    if(as & 0x20) {
 +                                       gizlet_ws_spr_front[gizlet_row + (size_t)sx] = sr;
++                                       gizlet_ws_spr_back[gizlet_row + (size_t)sx] = 0u;
 +                                    } else {
 +                                       gizlet_ws_spr_back[gizlet_row + (size_t)sx] = sr;
 +                                       gizlet_ws_spr_front[gizlet_row + (size_t)sx] = 0u;
@@ -210,7 +213,7 @@
                             }
                          }
                       }
-@@ -587,8 +705,22 @@
+@@ -587,8 +707,23 @@
                          else if(!(as & 0x10) && in_window[7 + xs + x])
                             drawthis = true;
  
@@ -225,6 +228,7 @@
 +                                 uint32_t sr = gizlet_ws_px_to_rgba(ColorMapG[cidx & 15], depth);
 +                                 if(as & 0x20) {
 +                                    gizlet_ws_spr_front[gizlet_row + (size_t)sx] = sr;
++                                    gizlet_ws_spr_back[gizlet_row + (size_t)sx] = 0u;
 +                                 } else {
 +                                    gizlet_ws_spr_back[gizlet_row + (size_t)sx] = sr;
 +                                    gizlet_ws_spr_front[gizlet_row + (size_t)sx] = 0u;
@@ -340,7 +344,7 @@
 +         cast_shadow[count] = 1;
 +         count++;
 +      }
-+
+ 
 +      if (has_fg) {
 +         src_buf[count] = gizlet_ws_fg;
 +         kind[count] = GIZLET_LAYER_BG_NEAR;
@@ -396,14 +400,27 @@
 +         slices[s].stride_px = FB_WIDTH;
 +      }
 +   }
- 
++
 +   gizlet_ws_layer_cb(slices, count, 0);
 +}
 +
  typedef enum
  {
     DISPLAY_ROTATION_MANUAL = 0,
-@@ -1152,6 +1303,8 @@
+@@ -1131,6 +1282,12 @@
+ 
+    for (i = 0; i < MAX_BUTTONS; i++)
+       input_buf |= map[joymap][i] != -1u && ((1 << map[joymap][i]) & bitmask) ? (1 << i) : 0;
++   if (!joymap) {
++      if (bitmask & (1 << RETRO_DEVICE_ID_JOYPAD_X))
++         input_buf |= (1 << 4);
++      if (bitmask & (1 << RETRO_DEVICE_ID_JOYPAD_Y))
++         input_buf |= (1 << 6);
++   }
+ 
+ #ifdef MSB_FIRST
+    u.s = input_buf;
+@@ -1152,6 +1309,8 @@
        check_variables(false);
     update_sample_rate = update_audio;
  
@@ -412,7 +429,7 @@
     input_poll_cb();
  
     update_input();
-@@ -1209,14 +1362,20 @@
+@@ -1209,14 +1368,20 @@
        }
  
        /* Run 'regular' frame */
@@ -433,7 +450,7 @@
  
     if (update_audio || update_video)
     {
-@@ -1233,7 +1392,11 @@
+@@ -1233,7 +1398,11 @@
     if (hw_rotate_enabled || !rotate_tall)
     {
        if (!skip_frame)
@@ -445,7 +462,7 @@
        else
           video_cb(NULL, width, height, FB_WIDTH * RETRO_PIX_BYTES);
     }
-@@ -1241,6 +1404,8 @@
+@@ -1241,6 +1410,8 @@
     {
        if (!skip_frame)
        {
@@ -454,7 +471,7 @@
           /* Perform software-based display rotation */
           if (RETRO_PIX_BYTES == 4)
              ROTATE_PIXEL_BUF(
-@@ -1390,6 +1555,7 @@
+@@ -1390,6 +1561,7 @@
     bool option_cats_supported = false;
  
     environ_cb = cb;

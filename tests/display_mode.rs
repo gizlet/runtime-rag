@@ -1,13 +1,21 @@
 //! Exercise live mode changes and automatic resume with a real patched core.
 #![cfg(not(target_os = "emscripten"))]
 
-use rag_core::{rom::load_rom_file, CoreId, DisplayModeId, EmulatorSession};
+use rag_core::{
+    libretro::{RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y},
+    rom::load_rom_file,
+    CoreId, DisplayModeId, EmulatorSession, LayerKind, WswanRotation,
+};
 use rag_ui::{apply_overlay_msg, OverlayMsg, UiStrings};
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf, sync::Mutex};
+
+// Libretro cores hold process-global C/C++ state; serialize tests sharing a binary.
+static CORE_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 #[ignore = "scripts/ci-desktop.sh supplies the native Nestopia library and synthetic ROM"]
 fn session_mode_survives_menu_saves_but_never_replaces_the_saved_preference() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use DisplayModeId::*;
     let core = CoreId::Nestopia;
     let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
@@ -64,6 +72,7 @@ fn session_mode_survives_menu_saves_but_never_replaces_the_saved_preference() {
 #[test]
 #[ignore = "scripts/ci-desktop.sh supplies the native bsnes-mercury library"]
 fn snes_mode1_crossing_bg_priorities_never_invert() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let core = CoreId::BsnesMercuryPerformance;
     let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
     let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
@@ -153,4 +162,359 @@ fn snes_mode1_crossing_bg_priorities_never_invert() {
     let right = composite(6 * 8 + 4, 31);
     assert!(left[0] > 200 && left[1] < 20, "expected BG2 prio 8 (red) over BG1 prio 6, got {left:?}");
     assert!(right[1] > 200 && right[0] < 20, "expected BG1 prio 9 (green) over BG2 prio 5, got {right:?}");
+}
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native bsnes-mercury library"]
+fn snes_mode1_mixed_bg3_hud_and_bg_near_mid_layers() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::BsnesMercuryPerformance;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+    let save = fixtures.join("save/snes-bg3-hud");
+    fs::create_dir_all(&save).unwrap();
+
+    // Synthetic 32 KiB LoROM: Mode 1 with bg3_priority=1 ($2105 = $09):
+    // - BG3 has both p=10 HUD tile (col 2, row 1, white) and p=1 cloud tile (col 10, row 4, yellow).
+    // - OBJ #0 (p=9, cyan) overlaps the BG3 HUD + BG1 p=5 (green) at (col 2, row 1).
+    // - BG1 p=8 (green) overlaps BG2 p=4 (red) at (col 4, row 4): BG1 -> BG_NEAR, BG2 -> BG_MID.
+    let mut rom = vec![0u8; 0x8000];
+    let mut code: Vec<u8> = vec![
+        0x78, 0x18, 0xFB, 0xE2, 0x20, 0xC2, 0x10,
+        0xA9, 0x80, 0x8D, 0x00, 0x21, // INIDISP = force blank
+        0xA9, 0x00, 0x8D, 0x01, 0x21, // OBSEL = $0000, 8x8
+        0xA9, 0x09, 0x8D, 0x05, 0x21, // BGMODE = Mode 1 + bg3_priority
+        0xA9, 0x04, 0x8D, 0x07, 0x21, // BG1SC = $0400
+        0xA9, 0x08, 0x8D, 0x08, 0x21, // BG2SC = $0800
+        0xA9, 0x0C, 0x8D, 0x09, 0x21, // BG3SC = $0C00
+        0xA9, 0x00, 0x8D, 0x0B, 0x21, // BG12NBA = $0000
+        0xA9, 0x02, 0x8D, 0x0C, 0x21, // BG34NBA = $2000
+        0xA9, 0x17, 0x8D, 0x2C, 0x21, // TM = BG1 | BG2 | BG3 | OBJ
+        0xA9, 0x80, 0x8D, 0x15, 0x21, // VMAIN = $80
+        // 4bpp Tile 1 at VRAM word $0010 (all 8 rows = color 1).
+        0xA2, 0x10, 0x00, 0x8E, 0x16, 0x21,
+    ];
+    for _ in 0..8 {
+        code.extend_from_slice(&[0xA9, 0xFF, 0x8D, 0x18, 0x21, 0xA9, 0x00, 0x8D, 0x19, 0x21]);
+    }
+    // 2bpp Tile 1 for BG3 at VRAM word $2008 (all 8 rows = color 1).
+    code.extend_from_slice(&[0xA2, 0x08, 0x20, 0x8E, 0x16, 0x21]);
+    for _ in 0..8 {
+        code.extend_from_slice(&[0xA9, 0xFF, 0x8D, 0x18, 0x21, 0xA9, 0x00, 0x8D, 0x19, 0x21]);
+    }
+    code.extend_from_slice(&[
+        // BG1 ($0400): (col 2, row 1) = $0001 (p=5), (col 4, row 4) = $2001 (p=8).
+        0xA2, 0x22, 0x04, 0x8E, 0x16, 0x21,
+        0xA9, 0x01, 0x8D, 0x18, 0x21, 0xA9, 0x00, 0x8D, 0x19, 0x21,
+        0xA2, 0x84, 0x04, 0x8E, 0x16, 0x21,
+        0xA9, 0x01, 0x8D, 0x18, 0x21, 0xA9, 0x20, 0x8D, 0x19, 0x21,
+        // BG2 ($0800): (col 4, row 4) = $0401 (pal 1 red, p=4).
+        0xA2, 0x84, 0x08, 0x8E, 0x16, 0x21,
+        0xA9, 0x01, 0x8D, 0x18, 0x21, 0xA9, 0x04, 0x8D, 0x19, 0x21,
+        // BG3 ($0C00): (col 2, row 1) = $2801 (pal 2 white, p=10 HUD), (col 10, row 4) = $0C01 (pal 3 yellow, p=1 cloud).
+        0xA2, 0x22, 0x0C, 0x8E, 0x16, 0x21,
+        0xA9, 0x01, 0x8D, 0x18, 0x21, 0xA9, 0x28, 0x8D, 0x19, 0x21,
+        0xA2, 0x8A, 0x0C, 0x8E, 0x16, 0x21,
+        0xA9, 0x01, 0x8D, 0x18, 0x21, 0xA9, 0x0C, 0x8D, 0x19, 0x21,
+        // Hide all 128 OAM entries offscreen (Y = 240), then write Sprite #0 at (x=16, y=7, tile=1, prio=3/p=9).
+        0x9C, 0x02, 0x21, 0x9C, 0x03, 0x21, // OAMADD = 0
+        0xA2, 0x80, 0x00, // LDX #128
+        0xA9, 0x00, 0x8D, 0x04, 0x21, // X = 0
+        0xA9, 0xF0, 0x8D, 0x04, 0x21, // Y = 240
+        0xA9, 0x00, 0x8D, 0x04, 0x21, // tile = 0
+        0xA9, 0x00, 0x8D, 0x04, 0x21, // attr = 0
+        0xCA, 0xD0, 0xE9, // DEX; BNE -23
+        0x9C, 0x02, 0x21, 0x9C, 0x03, 0x21, // OAMADD = 0
+        0xA9, 16, 0x8D, 0x04, 0x21, // X = 16
+        0xA9, 7, 0x8D, 0x04, 0x21, // Y = 7 (visible dy=7..14)
+        0xA9, 1, 0x8D, 0x04, 0x21, // tile = 1
+        0xA9, 0x30, 0x8D, 0x04, 0x21, // prio 3 (p=9), pal 0
+        // CGRAM: [0]=blue, [1]=green, [9]=white, [13]=yellow, [17]=red, [129]=cyan.
+        0xA9, 0, 0x8D, 0x21, 0x21, 0xA9, 0x00, 0x8D, 0x22, 0x21, 0xA9, 0x7C, 0x8D, 0x22, 0x21,
+        0xA9, 0xE0, 0x8D, 0x22, 0x21, 0xA9, 0x03, 0x8D, 0x22, 0x21,
+        0xA9, 9, 0x8D, 0x21, 0x21, 0xA9, 0xFF, 0x8D, 0x22, 0x21, 0xA9, 0x7F, 0x8D, 0x22, 0x21,
+        0xA9, 13, 0x8D, 0x21, 0x21, 0xA9, 0xFF, 0x8D, 0x22, 0x21, 0xA9, 0x03, 0x8D, 0x22, 0x21,
+        0xA9, 17, 0x8D, 0x21, 0x21, 0xA9, 0x1F, 0x8D, 0x22, 0x21, 0xA9, 0x00, 0x8D, 0x22, 0x21,
+        0xA9, 129, 0x8D, 0x21, 0x21, 0xA9, 0xE0, 0x8D, 0x22, 0x21, 0xA9, 0x7F, 0x8D, 0x22, 0x21,
+        0xA9, 0x0F, 0x8D, 0x00, 0x21, // INIDISP = full brightness
+        0x80, 0xFE,
+    ]);
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x7FC0..0x7FD5].copy_from_slice(b"GIZLET BG3 HUD TEST  ");
+    rom[0x7FD5] = 0x20;
+    rom[0x7FD7] = 0x05;
+    let check: u16 = rom.iter().fold(0x1FEu16, |acc, &b| acc.wrapping_add(u16::from(b)));
+    rom[0x7FDC..0x7FDE].copy_from_slice(&(check ^ 0xFFFF).to_le_bytes());
+    rom[0x7FDE..0x7FE0].copy_from_slice(&check.to_le_bytes());
+    rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
+
+    let rom_path = fixtures.join("roms/snes-bg3-hud.sfc");
+    fs::write(&rom_path, &rom).unwrap();
+    let loaded = load_rom_file(&rom_path, Some(core)).unwrap();
+    let mut session = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        loaded,
+        save,
+        false,
+        true,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        session.step_display_tick(1.0 / f64::from(session.fps()), 0, 1.0);
+    }
+    assert!(!session.layers.fallback_2d, "mixed Mode 1 BG3 HUD must stay layered");
+
+    let px_of = |kind: LayerKind, x: usize, y: usize| -> [u8; 4] {
+        let s = session
+            .layers
+            .slices
+            .iter()
+            .find(|s| s.kind == kind)
+            .unwrap_or_else(|| panic!("missing layer {kind:?}"));
+        let (sx, sy) = if s.width == 1 && s.height == 1 { (0, 0) } else { (x, y) };
+        let off = (sy * usize::from(s.width) + sx) * 4;
+        [s.rgba[off], s.rgba[off + 1], s.rgba[off + 2], s.rgba[off + 3]]
+    };
+
+    let hud = px_of(LayerKind::Hud, 20, 10);
+    assert!(hud[0] > 200 && hud[1] > 200 && hud[2] > 200 && hud[3] == 255, "expected white BG3 HUD, got {hud:?}");
+
+    let spr = px_of(LayerKind::SprFront, 20, 10);
+    assert!(spr[0] < 20 && spr[1] > 200 && spr[2] > 200 && spr[3] == 255, "expected cyan SprFront behind HUD, got {spr:?}");
+
+    let cloud = px_of(LayerKind::BgFar, 84, 34);
+    assert!(cloud[0] > 200 && cloud[1] > 200 && cloud[2] < 20 && cloud[3] == 255, "expected yellow BG3 cloud in BgFar, got {cloud:?}");
+
+    let near = px_of(LayerKind::BgNear, 36, 34);
+    assert!(near[0] < 20 && near[1] > 200 && near[2] < 20 && near[3] == 255, "expected green BG1 in BgNear, got {near:?}");
+
+    let mid = px_of(LayerKind::BgMid, 36, 34);
+    assert!(mid[0] > 200 && mid[1] < 20 && mid[2] < 20 && mid[3] == 255, "expected red BG2 preserved in BgMid behind BgNear, got {mid:?}");
+}
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native beetle-wswan library"]
+fn wswan_high_prio_sprite_clears_spr_back_and_supports_rotation_and_xy_aliases() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::BeetleWswan;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+    let save = fixtures.join("save/wswan-regress");
+    let _ = fs::remove_dir_all(&save);
+    fs::create_dir_all(&save).unwrap();
+
+    // 128 KiB WSC ROM:
+    // - 4bpp packed mode (port $60 = $E0 -> wsVMode=7).
+    // - Sprite 0 (high prio, green) completely covers Sprite 1 (low prio, red) at (40, 20).
+    // - Endless loop polls Y cursor keys via port $B5 (ButtonWhich=1):
+    //   Y1 (X alias) -> yellow backdrop; Y3 (Y alias) -> magenta backdrop; else blue backdrop.
+    let mut rom = vec![0u8; 0x20000];
+    let code: &[u8] = &[
+        0xFA, // cli
+        0x31, 0xC0, // xor ax, ax
+        0x8E, 0xD8, // mov ds, ax
+        0x8E, 0xC0, // mov es, ax
+        0xB0, 0xE0, 0xE6, 0x60, // out 0x60, 0xE0 (4bpp packed color)
+        // Palette 8 color 1 = green ($00F0), color 2 = red ($0F00)
+        0xC7, 0x06, 0x02, 0xFF, 0xF0, 0x00, // mov word [0xFF02], 0x00F0
+        0xC7, 0x06, 0x04, 0xFF, 0x00, 0x0F, // mov word [0xFF04], 0x0F00
+        // Fill tile 1 ($4020, 32B) with 0x11 and tile 2 ($4040, 32B) with 0x22
+        0xFC, // cld
+        0xBF, 0x20, 0x40, 0xB9, 0x20, 0x00, 0xB0, 0x11, 0xF3, 0xAA,
+        0xBF, 0x40, 0x40, 0xB9, 0x20, 0x00, 0xB0, 0x22, 0xF3, 0xAA,
+        // Sprite table at $0200 (SPRBase = 1):
+        // Sprite 0: tile=1, attr=0x20 (high prio, pal 0 -> 8), y=20, x=40
+        0xC7, 0x06, 0x00, 0x02, 0x01, 0x20,
+        0xC7, 0x06, 0x02, 0x02, 20, 40,
+        // Sprite 1: tile=2, attr=0x00 (low prio, pal 0 -> 8), y=20, x=40
+        0xC7, 0x06, 0x04, 0x02, 0x02, 0x00,
+        0xC7, 0x06, 0x06, 0x02, 20, 40,
+        0xB0, 0x01, 0xE6, 0x04, // out 0x04, 1 (SPRBase)
+        0xB0, 0x00, 0xE6, 0x05, // out 0x05, 0 (SpriteStart)
+        0xB0, 0x02, 0xE6, 0x06, // out 0x06, 2 (SpriteCount)
+        0xB0, 0x00, 0xE6, 0x01, // out 0x01, 0 (BGColor = pal 0 col 0)
+        0xB0, 0x04, 0xE6, 0x00, // out 0x00, 4 (DispControl = sprites on)
+        0xB0, 0x01, 0xE6, 0x14, // out 0x14, 1 (LCD on)
+        // loop: poll Y cursor group (ButtonWhich = 0x1 -> out 0xB5, 0x10; in al, 0xB5)
+        0xB0, 0x10, 0xE6, 0xB5, // out 0xB5, 0x10
+        0xE4, 0xB5, // in al, 0xB5
+        0xA8, 0x01, 0x74, 0x08, // test al, 1 (Y1); jz +8
+        0xC7, 0x06, 0x00, 0xFE, 0xF0, 0x0F, // mov word [0xFE00], 0x0FF0 (yellow)
+        0xEB, 0xEE, // jmp loop
+        0xA8, 0x04, 0x74, 0x08, // test al, 4 (Y3); jz +8
+        0xC7, 0x06, 0x00, 0xFE, 0x0F, 0x0F, // mov word [0xFE00], 0x0F0F (magenta)
+        0xEB, 0xE0, // jmp loop
+        0xC7, 0x06, 0x00, 0xFE, 0x0F, 0x00, // mov word [0xFE00], 0x000F (blue)
+        0xEB, 0xD6, // jmp loop
+    ];
+    rom[0x10000..0x10000 + code.len()].copy_from_slice(code);
+    // Reset at FFFF:0000 (file offset 0x1FFF0) -> jmp far 0xF000:0x0000
+    rom[0x1FFF0..0x1FFF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xF0]);
+    rom[0x1FFF6] = 0x01;
+    rom[0x1FFF7] = 0x01; // WSC
+    rom[0x1FFF8] = 0x01;
+    rom[0x1FFFA] = 0x00;
+    let checksum: u16 = rom[..rom.len() - 2]
+        .iter()
+        .fold(0u16, |acc, &b| acc.wrapping_add(u16::from(b)));
+    let end = rom.len();
+    rom[end - 2..].copy_from_slice(&checksum.to_le_bytes());
+
+    let rom_path = fixtures.join("roms/wswan-regress.wsc");
+    fs::write(&rom_path, &rom).unwrap();
+    let loaded = load_rom_file(&rom_path, Some(core)).unwrap();
+    let mut session = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        loaded,
+        save,
+        false,
+        true,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+
+    let step = |sess: &mut EmulatorSession, bits: u16| {
+        for _ in 0..4 {
+            sess.step_display_tick(1.0 / f64::from(sess.fps()), bits, 1.0);
+        }
+    };
+    step(&mut session, 0);
+    assert!(!session.layers.fallback_2d, "WSC sprites must render layered");
+    assert!(
+        session.layers.slices.iter().all(|s| s.kind != LayerKind::SprBack),
+        "occluded low-prio sprite must not leak into SprBack"
+    );
+    let front = session
+        .layers
+        .slices
+        .iter()
+        .find(|s| s.kind == LayerKind::SprFront)
+        .expect("expected SprFront slice");
+    assert_eq!((front.width, front.height), (224, 144));
+    let off = (24 * usize::from(front.width) + 44) * 4;
+    let sp_px = &front.rgba[off..off + 4];
+    assert!(sp_px[1] > 200 && sp_px[0] < 20 && sp_px[3] == 255, "expected green front sprite, got {sp_px:?}");
+
+    // Horizontal X/Y buttons must trigger WonderSwan Y1 / Y3 cursors.
+    step(&mut session, 1u16 << RETRO_DEVICE_ID_JOYPAD_X);
+    let far_x = session.layers.slices.iter().find(|s| s.kind == LayerKind::BgFar).unwrap();
+    assert!(
+        far_x.rgba[0] > 200 && far_x.rgba[1] > 200 && far_x.rgba[2] < 20,
+        "expected yellow backdrop on X -> Y1, got {:?}",
+        &far_x.rgba[0..4]
+    );
+    step(&mut session, 1u16 << RETRO_DEVICE_ID_JOYPAD_Y);
+    let far_y = session.layers.slices.iter().find(|s| s.kind == LayerKind::BgFar).unwrap();
+    assert!(
+        far_y.rgba[0] > 200 && far_y.rgba[1] < 20 && far_y.rgba[2] > 200,
+        "expected magenta backdrop on Y -> Y3, got {:?}",
+        &far_y.rgba[0..4]
+    );
+
+    // Live Visuals menu rotation: Manual -> Landscape -> Portrait (144x224).
+    let mut quit = false;
+    apply_overlay_msg(OverlayMsg::CycleWswanRotation(1), &mut session, &UiStrings::EN, &mut quit);
+    assert_eq!(session.config.wswan_rotation, WswanRotation::Landscape);
+    apply_overlay_msg(OverlayMsg::CycleWswanRotation(1), &mut session, &UiStrings::EN, &mut quit);
+    assert_eq!(session.config.wswan_rotation, WswanRotation::Portrait);
+    assert_eq!(session.store.load_config(core).wswan_rotation, WswanRotation::Portrait);
+    step(&mut session, 0);
+    let rot_front = session
+        .layers
+        .slices
+        .iter()
+        .find(|s| s.kind == LayerKind::SprFront)
+        .expect("expected rotated SprFront slice");
+    assert_eq!((rot_front.width, rot_front.height), (144, 224));
+    assert!(session.aspect_ratio() < 0.7, "expected portrait aspect ratio, got {}", session.aspect_ratio());
+}
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native beetle-pce-fast library"]
+fn pce_mixed_dot_clock_and_invalid_scanline_layers() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::BeetlePceFast;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+
+    // 1) Uniform dot_clock=0 with non-black overscan color: invalid bottom scanline y=242
+    //    (dy=239) must be opaque black rather than transparent or collapsed into uniform blue.
+    let mut rom_solid = vec![0u8; 0x8000];
+    let solid_code: &[u8] = &[
+        0x78, 0xD4, // sei; csh
+        0xA9, 0xFF, 0x53, 0x01, // lda #$FF; tam #$01 (map hardware I/O to $0000)
+        0xA9, 0x00, 0x8D, 0x00, 0x04, // VCE CR = 0 (256px)
+        0xA9, 0x00, 0x8D, 0x02, 0x04, // VCE CTA lo = $00
+        0xA9, 0x01, 0x8D, 0x03, 0x04, // VCE CTA hi = $01 (color $100 = overscan)
+        0xA9, 0x07, 0x8D, 0x04, 0x04, // VCE CTW lo = bright blue
+        0xA9, 0x00, 0x8D, 0x05, 0x04, // VCE CTW hi = 0
+        0x80, 0xFE, // bra -2
+    ];
+    rom_solid[..solid_code.len()].copy_from_slice(solid_code);
+    rom_solid[0x1FF6..0x2000].copy_from_slice(&[0x00, 0xE0].repeat(5));
+    let solid_path = fixtures.join("roms/pce-overscan.pce");
+    fs::write(&solid_path, &rom_solid).unwrap();
+    let save1 = fixtures.join("save/pce-overscan");
+    fs::create_dir_all(&save1).unwrap();
+    let mut sess1 = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&solid_path, Some(core)).unwrap(),
+        save1,
+        false,
+        true,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+    sess1.core.set_variable("pce_last_scanline", "242");
+    for _ in 0..4 {
+        sess1.step_display_tick(1.0 / f64::from(sess1.fps()), 0, 1.0);
+    }
+    assert!(!sess1.layers.fallback_2d, "uniform-width PCE frame must stay layered");
+    let far = sess1.layers.slices.iter().find(|s| s.kind == LayerKind::BgFar).unwrap();
+    assert_eq!((far.width, far.height), (256, 240));
+    let top_px = &far.rgba[0..4];
+    let bot_off = 239 * 256 * 4;
+    let bot_px = &far.rgba[bot_off..bot_off + 4];
+    assert!(top_px[2] > 200 && top_px[3] == 255, "expected opaque blue overscan, got {top_px:?}");
+    assert_eq!(bot_px, &[0, 0, 0, 255], "invalid scanline y=242 must be opaque black");
+    // Unload and deinit the PCE core cleanly before opening a second session on the same library.
+    drop(sess1);
+
+    // 2) Mixed dot_clock (alternating 256px and 341px mid-frame) must cleanly fall back to 2D.
+    let mut rom_mixed = vec![0u8; 0x8000];
+    let mixed_code: &[u8] = &[
+        0x78, 0xD4, // sei; csh
+        0xA9, 0xFF, 0x53, 0x01, // map hardware I/O to $0000
+        0xA9, 0x00, // lda #0
+        // loop: write VCE CR ($0400), delay ~1280 cycles, toggle bit 0
+        0x8D, 0x00, 0x04, // sta $0400
+        0xA2, 0xFF, // ldx #$FF
+        0xCA, 0xD0, 0xFD, // dex; bne -3
+        0x49, 0x01, // eor #1
+        0x80, 0xF4, // bra loop
+    ];
+    rom_mixed[..mixed_code.len()].copy_from_slice(mixed_code);
+    rom_mixed[0x1FF6..0x2000].copy_from_slice(&[0x00, 0xE0].repeat(5));
+    let mixed_path = fixtures.join("roms/pce-mixed-width.pce");
+    fs::write(&mixed_path, &rom_mixed).unwrap();
+    let save2 = fixtures.join("save/pce-mixed");
+    fs::create_dir_all(&save2).unwrap();
+    let mut sess2 = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&mixed_path, Some(core)).unwrap(),
+        save2,
+        false,
+        true,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        sess2.step_display_tick(1.0 / f64::from(sess2.fps()), 0, 1.0);
+    }
+    assert!(sess2.layers.fallback_2d, "mixed dot_clock PCE frame must fall back to 2D");
 }
