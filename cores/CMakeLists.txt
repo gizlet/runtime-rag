@@ -375,7 +375,6 @@ if(PCE_SRC_DIR AND EXISTS "${PCE_SRC_DIR}/libretro.cpp")
         WANT_THREADING
         WANT_CRC32
         WANT_NEW_API
-        WANT_32BPP
         NEED_CD
         NEED_TREMOR
         FRONTEND_SUPPORTS_RGB565

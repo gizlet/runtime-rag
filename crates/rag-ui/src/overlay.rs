@@ -7,7 +7,10 @@
 //! native Gizlet bottom gamepad hint bar.
 
 use crate::i18n::UiStrings;
-use rag_core::{CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action, SlotInfo};
+use rag_core::{
+    CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action, SlotInfo,
+    WswanRotation,
+};
 use rag_render::{mode_desc_label, mode_short_label, view_preset_label};
 use rayui::element::{Align, Element, Justify, Size, Trailing, Widget};
 use rayui::geom::{Insets, Rect};
@@ -67,6 +70,7 @@ pub enum OverlayMsg {
     SetDepth(f32),
     CycleViewPreset(i8),
     CyclePalette(i8),
+    CycleWswanRotation(i8),
     ToggleGhosting,
     CycleBulletSpeed(i8),
     CycleFfSpeed(i8),
@@ -360,6 +364,19 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
         );
     }
 
+    if core == CoreId::BeetleWswan {
+        let rot_label = wswan_rot_label(cfg.wswan_rotation, s.zh);
+        rows.push(
+            list_row(s.wswan_rotation)
+                .icon(Icon::Restart)
+                .detail(s.wswan_rotation_detail)
+                .trailing(Trailing::Choice(rot_label.to_string()))
+                .key("rag-wswan-rotation")
+                .on_press(OverlayMsg::CycleWswanRotation(1))
+                .on_adjust(OverlayMsg::CycleWswanRotation),
+        );
+    }
+
     rows.push(
         list_row(s.lcd_ghosting)
             .icon(Icon::Clock)
@@ -581,6 +598,17 @@ fn r2_label(a: R2Action, zh: bool) -> &'static str {
     }
 }
 
+fn wswan_rot_label(r: WswanRotation, zh: bool) -> &'static str {
+    match (r, zh) {
+        (WswanRotation::Manual, true) => "手动 (Select)",
+        (WswanRotation::Manual, false) => "Manual (Select)",
+        (WswanRotation::Landscape, true) => "横屏锁定",
+        (WswanRotation::Landscape, false) => "Landscape",
+        (WswanRotation::Portrait, true) => "竖屏锁定",
+        (WswanRotation::Portrait, false) => "Portrait",
+    }
+}
+
 /// Apply an `OverlayMsg` to the active `EmulatorSession`. Returns `Some(toast_text)` on feedback,
 /// and sets `*want_quit = true` when the user chooses Quit.
 pub fn apply_overlay_msg(
@@ -687,6 +715,13 @@ pub fn apply_overlay_msg(
             }
             let _ = session.store.save_config(&session.config);
             None
+        }
+        OverlayMsg::CycleWswanRotation(dir) => {
+            session.config.wswan_rotation = session.config.wswan_rotation.cycle(dir);
+            session.apply_wswan_rotation();
+            let _ = session.store.save_config(&session.config);
+            let label = wswan_rot_label(session.config.wswan_rotation, s.zh);
+            Some(if s.zh { format!("屏幕方向：{label}") } else { format!("Orientation: {label}") })
         }
         OverlayMsg::ToggleGhosting => {
             session.config.lcd_ghosting = !session.config.lcd_ghosting;

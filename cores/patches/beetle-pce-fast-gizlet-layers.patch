@@ -91,7 +91,7 @@
  #define PATH_MAX MAX_PATH
 --- a/mednafen/pce_fast/vdc.cpp
 +++ b/mednafen/pce_fast/vdc.cpp
-@@ -32,6 +32,42 @@
+@@ -32,7 +32,51 @@
  #include "pcecd.h"
  #include "../FileStream.h"
  #include <math.h>
@@ -105,6 +105,14 @@
 +extern uint32_t gizlet_pce_spr_front[512 * 244];
 +extern uint16_t gizlet_pce_line_bxr[244];
 +extern uint8_t  gizlet_pce_line_valid[244];
++extern uint16_t gizlet_pce_line_w[244];
++}
++
++static inline void gizlet_pce_mark_line(int gy, int w) {
++   if (gy >= 0 && gy < 244) {
++      gizlet_pce_line_valid[gy] = 1;
++      gizlet_pce_line_w[gy] = (w > 0) ? (uint16_t)w : 0u;
++   }
 +}
 +
 +static inline uint32_t gizlet_pce_565_to_rgba(uint16_t px) {
@@ -116,7 +124,7 @@
 +   b = (b << 3) | (b >> 2);
 +   return 0xFF000000u | (b << 16) | (g << 8) | r;
 +}
-+
+ 
 +static inline void gizlet_pce_fill_overscan_row(int y, int x0, int x1, int w) {
 +   if (!gizlet_pce_layers_enabled || y < 0 || y >= 244) return;
 +   if (x0 < 0) x0 = 0;
@@ -131,22 +139,23 @@
 +      gizlet_pce_spr_front[row + (size_t)x] = 0u;
 +   }
 +}
- 
++
  static uint32 userle; // User layer enable.
  static uint32 disabled_layer_color;
-@@ -920,6 +956,11 @@
+ 
+@@ -920,6 +964,11 @@
              if(fc_vrm && SHOULD_DRAW)
              {
                 DrawOverscan(vdc, target_ptr16, DisplayRect);
 +               if(gizlet_pce_layers_enabled) {
 +                  int gy = (int)frame_counter - 14;
 +                  gizlet_pce_fill_overscan_row(gy, 0, DisplayRect->w, DisplayRect->w);
-+                  if(gy >= 0 && gy < 244) gizlet_pce_line_valid[gy] = 1;
++                  gizlet_pce_mark_line(gy, DisplayRect->w);
 +               }
              }
           }
           else if(vdc->display_counter >= (VDS + VSW) && vdc->display_counter < (VDS + VSW + VDW + 1))
-@@ -979,28 +1020,70 @@
+@@ -979,28 +1028,71 @@
  
                    if(width > 0)
                    {
@@ -217,18 +226,19 @@
 +                     int gy = (int)frame_counter - 14;
 +                     gizlet_pce_fill_overscan_row(gy, 0, target_offset, DisplayRect->w);
 +                     gizlet_pce_fill_overscan_row(gy, target_offset + width, DisplayRect->w, DisplayRect->w);
++                     gizlet_pce_mark_line(gy, DisplayRect->w);
 +                  }
                 } // end if(SHOULD_DRAW)
              }
           }
-@@ -1008,6 +1091,11 @@
+@@ -1008,6 +1100,11 @@
           {
              //else if(target_ptr16)
              DrawOverscan(vdc, target_ptr16, DisplayRect);
 +            if(gizlet_pce_layers_enabled) {
 +               int gy = (int)frame_counter - 14;
 +               gizlet_pce_fill_overscan_row(gy, 0, DisplayRect->w, DisplayRect->w);
-+               if(gy >= 0 && gy < 244) gizlet_pce_line_valid[gy] = 1;
++               gizlet_pce_mark_line(gy, DisplayRect->w);
 +            }
           }
        }
@@ -243,10 +253,11 @@
  
  #include <rthreads/rthreads.h>
  #include <string/stdstring.h>
-@@ -1612,14 +1613,187 @@
+@@ -1611,7 +1612,206 @@
+       // Input data must be little endian.
        input_buf[j][0] = (input_state >> 0) & 0xff;
        input_buf[j][1] = (input_state >> 8) & 0xff;
-    }
++   }
 +}
 +
 +/* Gizlet PPU layer separation bridge (include/gizlet_layers.h) */
@@ -257,6 +268,7 @@
 +extern "C" uint32_t gizlet_pce_spr_front[512 * 244] = {0};
 +extern "C" uint16_t gizlet_pce_line_bxr[244] = {0};
 +extern "C" uint8_t  gizlet_pce_line_valid[244] = {0};
++extern "C" uint16_t gizlet_pce_line_w[244] = {0};
 +
 +static gizlet_layer_frame_cb_t gizlet_pce_layer_cb = NULL;
 +static uint32_t gizlet_pce_hud[512 * 244];
@@ -270,12 +282,28 @@
 +   else
 +      gizlet_pce_layer_cb = NULL;
 +   gizlet_pce_layers_enabled = (gizlet_pce_layer_cb != NULL) ? 1 : 0;
- }
++}
 +
 +static void gizlet_pce_emit_frame(int start_y, unsigned width, unsigned height) {
 +   if (!gizlet_pce_layer_cb)
 +      return;
 +   if (width == 0 || height == 0 || width > 512 || height > 244 || start_y < 0 || start_y + (int)height > 244) {
++      gizlet_pce_layer_cb(NULL, 0, 1);
++      return;
++   }
++   /* Fall back to exact 2D when a split-screen frame mixes multiple dot_clock widths
++    * across visible scanlines (e.g. 256px HUD + 341px/512px playfield) or differs
++    * from the emitted framebuffer width. */
++   unsigned min_w = 0, max_w = 0;
++   for (unsigned dy = 0; dy < height; dy++) {
++      int y = start_y + (int)dy;
++      if (gizlet_pce_line_valid[y] && gizlet_pce_line_w[y] > 0) {
++         unsigned lw = gizlet_pce_line_w[y];
++         if (min_w == 0 || lw < min_w) min_w = lw;
++         if (lw > max_w) max_w = lw;
++      }
++   }
++   if (min_w != 0 && (min_w != max_w || (max_w & ~1u) != width)) {
 +      gizlet_pce_layer_cb(NULL, 0, 1);
 +      return;
 +   }
@@ -300,7 +328,7 @@
 +         y++;
 +      if (y >= 12 && y <= 56)
 +         top_hud_end = (int)y;
- 
++
 +      int by = (int)height - 1;
 +      while (by >= (int)height - 64 && by >= 0 && gizlet_pce_line_moved[start_y + by] == 0)
 +         by--;
@@ -308,8 +336,11 @@
 +         bot_hud_start = by + 1;
 +   }
 +
-+   uint32_t first_far = gizlet_pce_bg_far[(size_t)start_y * 512u];
-+   uint32_t playfield_bg0 = gizlet_pce_bg_far[(size_t)(start_y + (int)(height / 2)) * 512u + (width / 2)];
++   uint32_t first_far = 0xFF000000u;
++   int mid_y = start_y + (int)(height / 2);
++   uint32_t playfield_bg0 = gizlet_pce_line_valid[mid_y]
++      ? gizlet_pce_bg_far[(size_t)mid_y * 512u + (width / 2)]
++      : 0xFF000000u;
 +   int bg_far_uniform = 1;
 +   int has_spr_back = 0;
 +   int has_bg_mid = 0;
@@ -320,10 +351,16 @@
 +      int y = start_y + (int)dy;
 +      size_t row = (size_t)y * 512u;
 +      if (!gizlet_pce_line_valid[y]) {
++         for (unsigned x = 0; x < width; x++)
++            gizlet_pce_bg_far[row + x] = 0xFF000000u;
 +         memset(gizlet_pce_spr_back + row, 0, width * sizeof(uint32_t));
 +         memset(gizlet_pce_bg_mid + row, 0, width * sizeof(uint32_t));
 +         memset(gizlet_pce_spr_front + row, 0, width * sizeof(uint32_t));
 +         memset(gizlet_pce_hud + row, 0, width * sizeof(uint32_t));
++         if (dy == 0)
++            first_far = 0xFF000000u;
++         else if (bg_far_uniform && first_far != 0xFF000000u)
++            bg_far_uniform = 0;
 +         continue;
 +      }
 +      int in_hud = ((int)dy < top_hud_end || (int)dy >= bot_hud_start);
@@ -331,7 +368,10 @@
 +      for (unsigned x = 0; x < width; x++) {
 +         size_t idx = row + x;
 +         uint32_t f = gizlet_pce_bg_far[idx];
-+         if (bg_far_uniform && f != first_far) bg_far_uniform = 0;
++         if (dy == 0 && x == 0)
++            first_far = f;
++         else if (bg_far_uniform && f != first_far)
++            bg_far_uniform = 0;
 +         if (in_hud) {
 +            uint32_t hpx = gizlet_pce_spr_front[idx];
 +            if (!hpx) hpx = gizlet_pce_bg_mid[idx];
@@ -414,14 +454,13 @@
 +      slices[count].depth_hint = 0.0f;
 +      slices[count].cast_shadow = 0;
 +      count++;
-+   }
+    }
 +
 +   gizlet_pce_layer_cb(slices, count, 0);
-+}
-+
- static uint64_t video_frames, audio_frames;
+ }
  
- void retro_run(void)
+ static uint64_t video_frames, audio_frames;
+@@ -1620,6 +1820,9 @@
  {
     MDFNGI *curgame = (MDFNGI*)game;
  
@@ -431,7 +470,7 @@
     input_poll_cb();
  
     update_input();
-@@ -1657,6 +1831,8 @@
+@@ -1657,6 +1860,8 @@
     unsigned width  = spec.DisplayRect.w & ~0x1;
     unsigned height = spec.DisplayRect.h;
  
@@ -440,7 +479,7 @@
     video_cb(surf->pixels + surf->pitch * spec.DisplayRect.y, width, height, FB_WIDTH << 1);
  
     video_frames++;
-@@ -1737,6 +1913,7 @@
+@@ -1737,6 +1942,7 @@
  void retro_set_environment(retro_environment_t cb)
  {
     environ_cb = cb;

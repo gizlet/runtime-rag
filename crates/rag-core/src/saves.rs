@@ -211,6 +211,38 @@ impl Hd2dViewPreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WswanRotation {
+    #[default]
+    Manual,
+    Landscape,
+    Portrait,
+}
+
+impl WswanRotation {
+    pub const ALL: [WswanRotation; 3] = [
+        WswanRotation::Manual,
+        WswanRotation::Landscape,
+        WswanRotation::Portrait,
+    ];
+
+    pub fn cycle(self, dir: i8) -> Self {
+        let i = Self::ALL.iter().position(|&v| v == self).unwrap_or(0);
+        let n = Self::ALL.len();
+        let next = if dir < 0 { (i + n - 1) % n } else { (i + 1) % n };
+        Self::ALL[next]
+    }
+
+    pub fn wswan_option_value(self) -> &'static str {
+        match self {
+            WswanRotation::Manual => "manual",
+            WswanRotation::Landscape => "landscape",
+            WswanRotation::Portrait => "portrait",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RagConfig {
@@ -219,6 +251,7 @@ pub struct RagConfig {
     pub hd2d_view: Hd2dViewPreset,
     pub gb_palette: GbPaletteId,
     pub nes_palette: NesPaletteId,
+    pub wswan_rotation: WswanRotation,
     pub bullet_speed: f32,
     pub fast_forward_speed: f32,
     pub r2_action: R2Action,
@@ -237,6 +270,7 @@ impl Default for RagConfig {
             hd2d_view: Hd2dViewPreset::Auto,
             gb_palette: GbPaletteId::DmgGreen,
             nes_palette: NesPaletteId::Canonical,
+            wswan_rotation: WswanRotation::Manual,
             bullet_speed: 0.35,
             fast_forward_speed: 3.0,
             r2_action: R2Action::FastForward,
@@ -488,5 +522,18 @@ mod tests {
             assert!((cfg.hd2d_depth - 1.6).abs() < 1e-6);
             assert_eq!(DisplayModeId::modes_for(core)[0], DisplayModeId::Hd2dDynamic);
         }
+    }
+
+    #[test]
+    fn wswan_rotation_cycles_and_defaults_backwards_compatibly() {
+        assert_eq!(WswanRotation::Manual.cycle(1), WswanRotation::Landscape);
+        assert_eq!(WswanRotation::Landscape.cycle(1), WswanRotation::Portrait);
+        assert_eq!(WswanRotation::Portrait.cycle(1), WswanRotation::Manual);
+        assert_eq!(WswanRotation::Manual.cycle(-1), WswanRotation::Portrait);
+        assert_eq!(WswanRotation::Portrait.wswan_option_value(), "portrait");
+
+        let legacy: RagConfig = serde_json::from_str(r#"{"volume":0.75}"#).unwrap();
+        assert_eq!(legacy.wswan_rotation, WswanRotation::Manual);
+        assert!((legacy.volume - 0.75).abs() < 1e-6);
     }
 }

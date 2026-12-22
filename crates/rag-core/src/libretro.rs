@@ -432,6 +432,8 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 true
             }
             RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
+            // Returning version 0 directs cores to register v0 options via SET_VARIABLES so our
+            // SET_VARIABLES handler captures their default values automatically.
             RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION => {
                 if !data.is_null() {
                     unsafe { *(data as *mut c_uint) = 0 };
@@ -478,7 +480,7 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                         if !var.value.is_null() {
                             let key = unsafe { CStr::from_ptr(var.key) }.to_string_lossy();
                             let desc = unsafe { CStr::from_ptr(var.value) }.to_string_lossy();
-                            if let Some((_, opts)) = desc.split_once("; ") {
+                            if let Some((_, opts)) = desc.split_once(';') {
                                 let default_val = opts.split('|').next().unwrap_or("").trim();
                                 if !default_val.is_empty() && !st.vars.contains_key(key.as_ref()) {
                                     if let Ok(cs) = CString::new(default_val) {
@@ -1217,9 +1219,12 @@ mod tests {
         let v1 = CString::new("Crop Overscan; disabled|enabled").unwrap();
         let k2 = CString::new("bsnes_region").unwrap();
         let v2 = CString::new("Region; auto|ntsc|pal").unwrap();
+        let k3 = CString::new("wswan_rotate_display").unwrap();
+        let v3 = CString::new("Display Rotation;manual|landscape|portrait").unwrap();
         let vars = [
             RetroVariable { key: k1.as_ptr(), value: v1.as_ptr() },
             RetroVariable { key: k2.as_ptr(), value: v2.as_ptr() },
+            RetroVariable { key: k3.as_ptr(), value: v3.as_ptr() },
             RetroVariable { key: std::ptr::null(), value: std::ptr::null() },
         ];
         unsafe {
@@ -1231,6 +1236,10 @@ mod tests {
             let mut q2 = RetroVariable { key: k2.as_ptr(), value: std::ptr::null() };
             assert!(on_environment(RETRO_ENVIRONMENT_GET_VARIABLE, &mut q2 as *mut _ as *mut c_void));
             assert_eq!(CStr::from_ptr(q2.value).to_str().unwrap(), "pal");
+
+            let mut q3 = RetroVariable { key: k3.as_ptr(), value: std::ptr::null() };
+            assert!(on_environment(RETRO_ENVIRONMENT_GET_VARIABLE, &mut q3 as *mut _ as *mut c_void));
+            assert_eq!(CStr::from_ptr(q3.value).to_str().unwrap(), "manual");
 
             assert!(!on_environment(RETRO_ENVIRONMENT_SET_ROTATION, std::ptr::null_mut()));
         }
