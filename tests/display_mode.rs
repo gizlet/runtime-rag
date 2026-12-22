@@ -481,6 +481,8 @@ fn pce_mixed_dot_clock_and_invalid_scanline_layers() {
     let bot_px = &far.rgba[bot_off..bot_off + 4];
     assert!(top_px[2] > 200 && top_px[3] == 255, "expected opaque blue overscan, got {top_px:?}");
     assert_eq!(bot_px, &[0, 0, 0, 255], "invalid scanline y=242 must be opaque black");
+    // Unload and deinit the PCE core cleanly before opening a second session on the same library.
+    drop(sess1);
 
     // 2) Mixed dot_clock (alternating 256px and 341px mid-frame) must cleanly fall back to 2D.
     let mut rom_mixed = vec![0u8; 0x8000];
