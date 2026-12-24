@@ -158,7 +158,8 @@
       "urls": [
         "https://github.com/libretro/gw-libretro/archive/864cffd1a73acfecc79c9e9daec9f45d71b44efd.tar.gz"
       ],
-      "sha256": "b86982c045d75c613d495898a2b23410531aeedb7d498cb88d69590ee7aae8d0"
+      "sha256": "b86982c045d75c613d495898a2b23410531aeedb7d498cb88d69590ee7aae8d0",
+      "patch": "cores/patches/gw-msvc.patch"
     },
     {
       "name": "bluemsx",

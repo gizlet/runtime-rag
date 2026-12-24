@@ -1,0 +1,44 @@
+--- a/retroluxury/src/rl_memory.h
++++ b/retroluxury/src/rl_memory.h
+@@ -4,9 +4,12 @@
+ #include <rl_config.h>
+ 
+ #include <stddef.h>
++#include <stdlib.h>
+ 
++#ifndef rl_malloc
+ void* rl_malloc( size_t size );
+ void* rl_realloc( void* pointer, size_t size );
+ void  rl_free( void* pointer );
++#endif
+ 
+ #endif /* RL_MEMORY_H */
+--- a/gwlua/gwlua.h
++++ b/gwlua/gwlua.h
+@@ -115,9 +115,12 @@
+ /* user-provided functions (must be defined elsewhere) */
+ 
+ /* memory management */
++#include <stdlib.h>
++#ifndef gwlua_malloc
+ void* gwlua_malloc( size_t size );
+ void  gwlua_free( void* pointer );
+ void* gwlua_realloc( void* pointer, size_t size );
++#endif
+ 
+ /* registry */
+ const char* gwlua_load_value( gwlua_t* state, const char* key, int* type );
+--- a/gwrom/gwrom.h
++++ b/gwrom/gwrom.h
+@@ -10,9 +10,11 @@
+ /*
+ memory allocation routines
+ */
++#ifndef gwrom_malloc
+ void* gwrom_malloc( size_t size );
+ void* gwrom_realloc( void* ptr, size_t size );
+ void  gwrom_free( void* ptr );
++#endif
+ 
+ /*---------------------------------------------------------------------------*/
+ /* compilation config */
