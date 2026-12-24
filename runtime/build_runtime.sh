@@ -83,6 +83,16 @@ for required in \
     usr/share/doc/bsnes-mercury/copyright \
     usr/share/doc/beetle-pce-fast/copyright \
     usr/share/doc/beetle-wswan/copyright \
+    usr/share/doc/genesis-plus-gx/copyright \
+    usr/share/doc/picodrive/copyright \
+    usr/share/doc/stella2014/copyright \
+    usr/share/doc/mednafen-ngp/copyright \
+    usr/share/doc/handy/copyright \
+    usr/share/doc/mednafen-vb/copyright \
+    usr/share/doc/gw/copyright \
+    usr/share/doc/bluemsx/copyright \
+    usr/share/doc/cbios/copyright \
+    usr/share/doc/fake08/copyright \
     usr/share/common-licenses/GPL-2 \
     usr/share/common-licenses/GPL-3 \
     usr/share/common-licenses/LGPL-2.1 \
@@ -92,12 +102,30 @@ for required in \
     usr/lib/aarch64-linux-gnu/libretro/bsnes_mercury_performance_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mednafen_pce_fast_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mednafen_wswan_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/genesis_plus_gx_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/picodrive_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/stella2014_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/mednafen_ngp_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/handy_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/mednafen_vb_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/gw_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/bluemsx_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/fake08_libretro.so \
     usr/share/libretro/info/nestopia_libretro.info \
     usr/share/libretro/info/gambatte_libretro.info \
     usr/share/libretro/info/mgba_libretro.info \
     usr/share/libretro/info/bsnes_mercury_performance_libretro.info \
     usr/share/libretro/info/mednafen_pce_fast_libretro.info \
-    usr/share/libretro/info/mednafen_wswan_libretro.info; do
+    usr/share/libretro/info/mednafen_wswan_libretro.info \
+    usr/share/libretro/info/genesis_plus_gx_libretro.info \
+    usr/share/libretro/info/picodrive_libretro.info \
+    usr/share/libretro/info/stella2014_libretro.info \
+    usr/share/libretro/info/mednafen_ngp_libretro.info \
+    usr/share/libretro/info/handy_libretro.info \
+    usr/share/libretro/info/mednafen_vb_libretro.info \
+    usr/share/libretro/info/gw_libretro.info \
+    usr/share/libretro/info/bluemsx_libretro.info \
+    usr/share/libretro/info/fake08_libretro.info; do
     [ -e "$runtime/$required" ] || { echo "ERROR: missing $required in runtime" >&2; exit 1; }
 done
 

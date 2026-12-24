@@ -54,7 +54,7 @@
     },
     {
       "name": "beetle_pce_fast",
-      "system": "PCE / TG-16",
+      "system": "PCE / TG-16 / PCE-CD",
       "version": "0.9.38.7+git20160609-2",
       "license": "GPL-2.0-or-later",
       "filename": "libretro-beetle-pce-fast_0.9.38.7+git20160609.orig.tar.gz",
@@ -79,6 +79,110 @@
       ],
       "sha256": "9c653ee231a20b684fc93b5bdc6218cd422fbb84bdd90f8e193f43a99e352291",
       "patch": "cores/patches/beetle-wswan-gizlet-layers.patch"
+    },
+    {
+      "name": "genesis_plus_gx",
+      "system": "MD / SMS / GG / Sega CD",
+      "version": "1.7.4+git51348f65",
+      "license": "Non-commercial (Genesis Plus GX / MAME-like)",
+      "filename": "genesis_plus_gx-51348f65.tar.gz",
+      "urls": [
+        "https://github.com/libretro/Genesis-Plus-GX/archive/51348f65738b0c75f4b8b4488fbc67645e3769af.tar.gz"
+      ],
+      "sha256": "b7714f7956e36403f4c064af7c78b903c975e6fb5f2e373c14389b92c2f49848"
+    },
+    {
+      "name": "picodrive",
+      "system": "Sega 32X / MD",
+      "version": "1.99+gitdbdec263",
+      "license": "Non-commercial (MAME-like)",
+      "filename": "picodrive-dbdec263.tar.gz",
+      "urls": [
+        "https://github.com/libretro/picodrive/archive/dbdec263599e9aed2a845899ee7e2c32ee74ef0c.tar.gz"
+      ],
+      "sha256": "4621bf999f23867d619f05bbbde7e29ed32b7ce0ea84297f53ff2b9157c7c284",
+      "patch": "cores/patches/picodrive-msvc.patch"
+    },
+    {
+      "name": "stella2014",
+      "system": "Atari 2600",
+      "version": "3.9.3+git7d1361e4",
+      "license": "GPL-2.0-or-later",
+      "filename": "stella2014-7d1361e4.tar.gz",
+      "urls": [
+        "https://github.com/libretro/stella2014-libretro/archive/7d1361e407e63f29e52892655069e5fb4096e691.tar.gz"
+      ],
+      "sha256": "c0f5e53f3c21e7760e434784634d44a02e57a30917da5279cfd3add4736afd82",
+      "patch": "cores/patches/stella2014-msvc.patch"
+    },
+    {
+      "name": "mednafen_ngp",
+      "system": "NGP / NGPC",
+      "version": "0.9.36.1+gita50d5ac2",
+      "license": "GPL-2.0-or-later",
+      "filename": "beetle_ngp-a50d5ac2.tar.gz",
+      "urls": [
+        "https://github.com/libretro/beetle-ngp-libretro/archive/a50d5ac288a81f2104ddf43195a4efdd15c72227.tar.gz"
+      ],
+      "sha256": "ffeabf2a357548f3a55423d542c31bb1e08571d81d7104f8213df3bfa2eb9c9f"
+    },
+    {
+      "name": "handy",
+      "system": "Atari Lynx",
+      "version": "0.98+gitbc55d462",
+      "license": "Zlib",
+      "filename": "handy-bc55d462.tar.gz",
+      "urls": [
+        "https://github.com/libretro/libretro-handy/archive/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1.tar.gz"
+      ],
+      "sha256": "65ad333df22aab7f3c8156c21ffd0b8da1ef09c7a7f1775df964b89986aa7324"
+    },
+    {
+      "name": "mednafen_vb",
+      "system": "Virtual Boy",
+      "version": "1.22.2+git3d8052cf",
+      "license": "GPL-2.0-or-later",
+      "filename": "beetle_vb-3d8052cf.tar.gz",
+      "urls": [
+        "https://github.com/libretro/beetle-vb-libretro/archive/3d8052cfee21bf3987545edc684c37f150155d4f.tar.gz"
+      ],
+      "sha256": "8e6aeab637ed74b395e3dbd02b66031dd6f0c00cdacd2cc975b06b50111977d1",
+      "patch": "cores/patches/mednafen-vb-msvc.patch"
+    },
+    {
+      "name": "gw",
+      "system": "Game & Watch",
+      "version": "1.6.3+git864cffd1",
+      "license": "Zlib",
+      "filename": "gw-864cffd1.tar.gz",
+      "urls": [
+        "https://github.com/libretro/gw-libretro/archive/864cffd1a73acfecc79c9e9daec9f45d71b44efd.tar.gz"
+      ],
+      "sha256": "b86982c045d75c613d495898a2b23410531aeedb7d498cb88d69590ee7aae8d0",
+      "patch": "cores/patches/gw-msvc.patch"
+    },
+    {
+      "name": "bluemsx",
+      "system": "MSX / MSX2",
+      "version": "2.8.3+git75de53a3",
+      "license": "GPL-2.0-or-later (with BSD-2-Clause C-BIOS)",
+      "filename": "bluemsx-75de53a3.tar.gz",
+      "urls": [
+        "https://github.com/libretro/blueMSX-libretro/archive/75de53a3c851e1e951f09add6b59314cdf06b46b.tar.gz"
+      ],
+      "sha256": "23ce53f09acdda4d0bdccb244ee098d1ba42ad0c021e67cce47d0968c8a4f9c5"
+    },
+    {
+      "name": "fake08",
+      "system": "PICO-8",
+      "version": "0.0.2.20a+git814991a2",
+      "license": "MIT",
+      "filename": "fake08-814991a2.tar.gz",
+      "urls": [
+        "https://github.com/jtothebell/fake-08/archive/814991a2571ad3970e386cef48f3b148aa1c27b9.tar.gz"
+      ],
+      "sha256": "c3ac9b0b93c0e4caa473128a48585e16c4304f8a1aa1b170f8622985202a852c",
+      "patch": "cores/patches/fake08-msvc.patch"
     }
   ],
   "bundled_deps": [
@@ -92,6 +196,56 @@
         "https://deb.debian.org/debian/pool/main/libi/libinih/libinih_63.orig.tar.gz"
       ],
       "sha256": "5d7967de62c5bfdc4f9f5ab06ce44c9e498bae021c7dac5792c0696e76aa9963"
+    },
+    {
+      "name": "z8lua",
+      "version": "git-e6928578",
+      "license": "MIT",
+      "filename": "z8lua-e6928578.tar.gz",
+      "urls": [
+        "https://github.com/jtothebell/z8lua/archive/e6928578d46b61fd5ea30cfcf547e855a30a0553.tar.gz"
+      ],
+      "sha256": "e9fadd5bcc17bce83d242831c55a2b57a32b6997934278b1d960b3d13367b3a4"
+    },
+    {
+      "name": "picodrive-libpicofe",
+      "version": "git-9ed58226",
+      "license": "Non-commercial (MAME-like)",
+      "filename": "picodrive-libpicofe-9ed58226.tar.gz",
+      "urls": [
+        "https://github.com/irixxxx/libpicofe/archive/9ed5822606dd7ff20a782a882e8fd611cb53ba88.tar.gz"
+      ],
+      "sha256": "458519aaa70916528e593f1f052aa45f704670fba094b409478a8197e6f076a7"
+    },
+    {
+      "name": "picodrive-emu2413",
+      "version": "git-a2dfc20f",
+      "license": "MIT",
+      "filename": "picodrive-emu2413-a2dfc20f.tar.gz",
+      "urls": [
+        "https://github.com/digital-sound-antiques/emu2413/archive/a2dfc20ff507e4fd075cd325620bcea655e2c1f7.tar.gz"
+      ],
+      "sha256": "bd816079cfbf13c56a260c095d6b8e260c2f877e5b13f50d4e570b96e8b92830"
+    },
+    {
+      "name": "picodrive-libchdr",
+      "version": "git-e62ac599",
+      "license": "BSD-3-Clause",
+      "filename": "picodrive-libchdr-e62ac599.tar.gz",
+      "urls": [
+        "https://github.com/irixxxx/libchdr/archive/e62ac5995b1c7ef65ece35293914843b8ee57d49.tar.gz"
+      ],
+      "sha256": "59b99005d3d6317a0d1e45e1c4abf0e551070dbf32c8fdc66ed5b4ae6d8ea702"
+    },
+    {
+      "name": "picodrive-dr_libs",
+      "version": "git-dd762b86",
+      "license": "MIT-0 / Unlicense",
+      "filename": "picodrive-dr_libs-dd762b86.tar.gz",
+      "urls": [
+        "https://github.com/mackron/dr_libs/archive/dd762b861ecadf5ddd5fb03e9ca1db6707b54fbb.tar.gz"
+      ],
+      "sha256": "8f0be8a4aa27cd4ddaba41acbb845b1641964f2cc2f5a5f7b4b72f73368c1c12"
     }
   ]
 }

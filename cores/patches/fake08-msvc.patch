@@ -1,0 +1,9 @@
+--- a/source/logger.cpp
++++ b/source/logger.cpp
+@@ -1,4 +1,6 @@
++#ifndef _MSC_VER
+ #include <strings.h>
++#endif
+ #include <stdarg.h>
+ #include <string>
+ 

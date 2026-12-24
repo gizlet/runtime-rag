@@ -518,3 +518,91 @@ fn pce_mixed_dot_clock_and_invalid_scanline_layers() {
     }
     assert!(sess2.layers.fallback_2d, "mixed dot_clock PCE frame must fall back to 2D");
 }
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native beetle-pce-fast library and synthetic PCE-CD fixture"]
+fn pce_cd_cue_loads_syscard3_from_bios_dir() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::BeetlePceFast;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+    let cue_path = fixtures.join("roms/pce_cd/test.cue");
+    let save = fixtures.join("save/pce-cd-bios");
+    let _ = fs::remove_dir_all(&save);
+    fs::create_dir_all(&save).unwrap();
+
+    let loaded = load_rom_file(&cue_path, Some(core)).unwrap();
+    assert!(loaded.data.is_empty(), "disc images must pass by full path without reading into RAM");
+    assert!(!loaded.extracted_from_zip);
+
+    let mut session = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        loaded,
+        save,
+        false,
+        false,
+        Some(DisplayModeId::SharpPixel),
+    )
+    .unwrap();
+    for _ in 0..8 {
+        session.step_display_tick(1.0 / f64::from(session.fps()), 0, 1.0);
+    }
+    assert!(session.video.width > 0 && session.video.height > 0);
+}
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native standard 2D cores"]
+fn standard_2d_core_falls_back_to_2d_even_with_hd2d_mode_and_fake08_loads_p8_png() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cores_dir = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+
+    // Genesis Plus GX with --mode hd2d-dynamic must still produce 2D video and 0 layer slices.
+    let md_core = CoreId::GenesisPlusGx;
+    assert!(!md_core.supports_hd2d_layers());
+    let md_save = fixtures.join("save/md-2d-fallback");
+    let _ = fs::remove_dir_all(&md_save);
+    fs::create_dir_all(&md_save).unwrap();
+    let md_rom = load_rom_file(&fixtures.join("roms/test.md"), None).unwrap();
+    assert_eq!(md_rom.inferred_core, Some(md_core));
+    let mut md_sess = EmulatorSession::open_dynamic(
+        md_core,
+        &cores_dir.join(md_core.lib_filename()),
+        md_rom,
+        md_save,
+        false,
+        false,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+    for _ in 0..8 {
+        md_sess.step_display_tick(1.0 / f64::from(md_sess.fps()), 0, 1.0);
+    }
+    assert!(md_sess.video.width > 0 && md_sess.video.height > 0, "expected 2D video output");
+    assert!(md_sess.layers.slices.is_empty(), "standard 2D core must emit 0 HD-2D layer slices");
+    drop(md_sess);
+
+    // FAKE-08 must infer and run a `.p8.png` double-extension cartridge.
+    let p8_core = CoreId::Fake08;
+    let p8_save = fixtures.join("save/fake08-p8png");
+    let _ = fs::remove_dir_all(&p8_save);
+    fs::create_dir_all(&p8_save).unwrap();
+    let p8_rom = load_rom_file(&fixtures.join("roms/test.p8.png"), None).unwrap();
+    assert_eq!(p8_rom.inferred_core, Some(p8_core));
+    assert_eq!(p8_rom.stem, "test");
+    let mut p8_sess = EmulatorSession::open_dynamic(
+        p8_core,
+        &cores_dir.join(p8_core.lib_filename()),
+        p8_rom,
+        p8_save,
+        false,
+        false,
+        Some(DisplayModeId::SharpPixel),
+    )
+    .unwrap();
+    for _ in 0..8 {
+        p8_sess.step_display_tick(1.0 / f64::from(p8_sess.fps()), 0, 1.0);
+    }
+    assert_eq!((p8_sess.video.width, p8_sess.video.height), (128, 128));
+}

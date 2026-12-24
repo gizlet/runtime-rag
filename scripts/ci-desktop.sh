@@ -30,9 +30,13 @@ for target in "$@"; do
     echo "=== Building desktop target: $target ==="
     stage="build/desktop-stage/$target"
     rm -rf "$stage"
-    mkdir -p "$stage/cores" "$stage/info" "$stage/licenses"
+    mkdir -p "$stage/cores" "$stage/info" "$stage/licenses" "$stage/system"
 
-    "$python" cores/build_cores.py --out "$stage/cores" --licenses-dir "$stage/licenses" --target "$target"
+    "$python" cores/build_cores.py \
+        --out "$stage/cores" \
+        --licenses-dir "$stage/licenses" \
+        --system-dir "$stage/system" \
+        --target "$target"
     cp cores/info/*.info "$stage/info/"
     cp LICENSE README.md "$stage/"
     cp LICENSE "$stage/licenses/rag-MIT.txt"
@@ -63,28 +67,38 @@ rl_lic = raylib_sys / "raylib" / "LICENSE"
 if rl_lic.is_file():
     shutil.copy2(rl_lic, lic / "raylib-ZLIB.txt")
 
+lock = json.loads(pathlib.Path("cores/cores.lock.json").read_text(encoding="utf-8"))
+core_rows = []
+for entry in lock.get("cores", []) + lock.get("bundled_deps", []):
+    core_rows.append(
+        f"| {entry['name']} ({entry['version']}) | {entry['license']} | `{entry['sha256']}` |"
+    )
+lic_files = sorted(p.name for p in lic.iterdir() if p.is_file())
+lic_bullets = "\n".join(f"- `licenses/{name}`" for name in lic_files)
+
 notice = f"""# Third-Party Software Notices — RAG ({version}, {target})
 
 This distribution bundles RAG (`rag`, MIT) with dynamically loaded libretro cores
-and supporting libraries. Complete license texts are included under `licenses/`.
+and supporting libraries. No games or proprietary BIOS/firmware files are included
+(only open-source BSD-2-Clause C-BIOS is bundled as an MSX fallback for `bluemsx`).
+Complete license texts are included under `licenses/`.
 
-| Component | License | License Text |
+| Component | License | Reference / SHA-256 |
 | --- | --- | --- |
 | RAG (`rag`) | MIT | `licenses/rag-MIT.txt` |
-| Nestopia UE (`cores/nestopia_libretro.*`) | GPL-2.0-or-later | `licenses/nestopia-GPL-2.0.txt` |
-| Gambatte (`cores/gambatte_libretro.*`) | GPL-2.0-or-later | `licenses/gambatte-GPL-2.0.txt` |
-| mGBA (`cores/mgba_libretro.*`) | MPL-2.0 | `licenses/mgba-MPL-2.0.txt` |
-| libinih (bundled in mGBA) | BSD-3-Clause | `licenses/libinih-BSD-3-Clause.txt` |
-| bsnes-mercury Performance (`cores/bsnes_mercury_performance_libretro.*`) | GPL-3.0-or-later | `licenses/bsnes-mercury-copyright.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
-| Beetle PCE Fast (`cores/mednafen_pce_fast_libretro.*`) | GPL-2.0-or-later | `licenses/beetle-pce-fast-copyright.txt`, `licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
-| Beetle WonderSwan (`cores/mednafen_wswan_libretro.*`, NEC V30MZ by Bryan McPhail) | GPL-2.0-or-later | `licenses/beetle-wswan-copyright.txt`, `licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`, `licenses/LGPL-2.1.txt` |
+{chr(10).join(core_rows)}
+| C-BIOS (bundled open-source MSX fallback) | BSD-2-Clause | `licenses/cbios-BSD-2-Clause.txt` |
 | raylib 6.0 | zlib/libpng | `licenses/raylib-ZLIB.txt` |
 | gizlet/rayui | MIT | `licenses/rayui-MIT.txt` |
 | gizlet/device-input | MIT | `licenses/gizlet-device-input-MIT.txt` |
 | Inter & Space Grotesk fonts | OFL-1.1 | `licenses/Inter-OFL.txt`, `licenses/SpaceGrotesk-OFL.txt` |
 | DroidSansFallback font | Apache-2.0 | `licenses/DroidSansFallback-LICENSE.txt` |
 
-Source code and build scripts for all patched cores are published alongside
+## Bundled license texts
+
+{lic_bullets}
+
+Source code and build scripts for all shipped cores are published alongside
 this release at https://github.com/gizlet/runtime-rag.
 """
 (stage / "NOTICE.md").write_text(notice, encoding="utf-8")
@@ -104,7 +118,7 @@ PY
     fi
     cp "target/$target/release/$bin_name" "$stage/$bin_name"
 
-    # Run native 120-frame headless smoke across all 6 cores if this target matches the runner host!
+    # Run native 120-frame headless smoke across all 15 cores if this target matches the runner host!
     can_run=0
     case "$host_os/$host_arch:$target" in
         Darwin/arm64:aarch64-apple-darwin) can_run=1 ;;
@@ -113,7 +127,7 @@ PY
     esac
 
     if [ "$can_run" -eq 1 ]; then
-        echo "=== Running 120-frame headless smoke on $target ==="
+        echo "=== Running 120-frame headless smoke across all 15 cores on $target ==="
         smoke_dir="build/desktop-smoke-$target"
         rm -rf "$smoke_dir"
         mkdir -p "$smoke_dir/roms" "$smoke_dir/save"
@@ -127,12 +141,24 @@ PY
             "mgba:test.gba" \
             "bsnes_mercury_performance:test.sfc" \
             "beetle_pce_fast:test.pce" \
+            "beetle_pce_fast:pce_cd/test.cue" \
             "beetle_wswan:test.ws" \
-            "beetle_wswan:test.wsc"; do
+            "beetle_wswan:test.wsc" \
+            "genesis_plus_gx:test.md" \
+            "picodrive:test.32x" \
+            "stella2014:test.a26" \
+            "mednafen_ngp:test.ngp" \
+            "handy:test.o" \
+            "mednafen_vb:test.vb" \
+            "gw:test.mgw" \
+            "bluemsx:test.rom" \
+            "fake08:test.p8" \
+            "fake08:test.p8.png"; do
             core=${pair%%:*}
             rom=${pair#*:}
+            save_key=${rom//\//_}
             "$stage/$bin_name" run --headless --core "$core" --cores-dir "$stage/cores" \
-                --save "$smoke_dir/save/$rom" --max-frames 120 --no-auto-resume \
+                --save "$smoke_dir/save/$save_key" --max-frames 120 --no-auto-resume \
                 "$smoke_dir/roms/$rom"
         done
     fi

@@ -1,0 +1,24 @@
+--- a/mednafen/msvc_compat.h
++++ b/mednafen/msvc_compat.h
+@@ -33,17 +33,18 @@
+ #endif
+ #endif
+ 
++#if _MSC_VER < 1900
+ #define snprintf _snprintf
+ #define strtoll _strtoi64
+ #define strtoull _strtoui64
++#include <tchar.h>
++#define strlen _tcslen
++#endif
+ #define strcasecmp _stricmp
+ #define strncasecmp _strnicmp
+ #define strdup _strdup
+ #define lseek _lseek
+ 
+-#include <tchar.h>
+-#define strlen _tcslen
+-
+ # define S_IRUSR  S_IREAD                      /* read, user */
+ # define S_IWUSR  S_IWRITE                     /* write, user */
+ 

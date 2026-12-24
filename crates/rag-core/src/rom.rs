@@ -1,25 +1,28 @@
-//! ROM loading with transparent `.zip` extraction and safe extension detection.
+//! ROM loading with transparent `.zip` extraction, disc-image path pass-through, and safe extension detection.
 
 use crate::core_id::CoreId;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-/// Maximum decompressed ROM size accepted into memory (64 MiB covers all NES/GB/GBC/GBA/SNES/PCE/WS ROMs).
+/// Maximum decompressed ROM size accepted into memory (64 MiB covers all cartridge ROMs;
+/// large CD disc images `.cue`/`.chd`/`.ccd` are passed to `need_fullpath` cores by path).
 pub const MAX_ROM_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct LoadedRom {
     /// Original file path on disk (or synthetic path on WASM).
     pub source_path: PathBuf,
-    /// Display/save stem (e.g. `"超级马里奥1"` or `"test"`).
+    /// Display/save stem (e.g. `"超级马里奥1"`, `"celeste"`, or `"test"`).
     pub stem: String,
     /// Effective filename (the inner ROM filename if loaded from a `.zip`).
     pub filename: String,
-    /// Raw ROM bytes ready for `retro_load_game`.
+    /// Raw ROM bytes ready for `retro_load_game` (empty for disc images passed by full path).
     pub data: Vec<u8>,
     /// Core inferred from the ROM extension, if recognized.
     pub inferred_core: Option<CoreId>,
+    /// True when the ROM bytes were extracted from a `.zip` archive (must be staged on disk for `need_fullpath` cores).
+    pub extracted_from_zip: bool,
 }
 
 impl LoadedRom {
@@ -33,10 +36,62 @@ impl LoadedRom {
     }
 }
 
-/// Load a ROM from disk. If the file is a `.zip` archive, extracts the first
-/// supported ROM entry (`.nes`, `.fds`, `.unf`, `.unif`, `.gb`, `.gbc`, `.gba`,
-/// `.sfc`, `.smc`, `.pce`, `.ws`, `.wsc`), optionally filtered by `preferred_core`.
+/// True when `path` is an optical disc image / cue sheet that must be opened directly from disk
+/// by `need_fullpath` cores (so sibling `.bin`/`.wav`/`.ogg` tracks and large `.chd` files work
+/// without copying or loading hundreds of megabytes into RAM).
+pub fn is_disc_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cue" | "chd" | "ccd" | "iso" | "m3u"))
+}
+
+fn stem_for_path(path: &Path) -> String {
+    if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".p8.png") && name.len() > ".p8.png".len() {
+            return name[..name.len() - ".p8.png".len()].to_string();
+        }
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rom")
+        .to_string()
+}
+
+/// Load a ROM from disk. Disc images (`.cue`, `.chd`, `.ccd`, `.iso`, `.m3u`) are kept as
+/// zero-copy disk references for `need_fullpath` cores. `.zip` archives transparently extract
+/// the first matching ROM entry (optionally filtered by `preferred_core`).
 pub fn load_rom_file(path: &Path, preferred_core: Option<CoreId>) -> Result<LoadedRom, String> {
+    if is_disc_image_path(path) {
+        if !path.is_file() {
+            return Err(format!("failed to read disc image {}: not a file", path.display()));
+        }
+        let stem = stem_for_path(path);
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("disc.cue")
+            .to_string();
+        return Ok(LoadedRom {
+            source_path: path.to_path_buf(),
+            stem,
+            filename,
+            data: Vec::new(),
+            inferred_core: CoreId::infer_from_path(path),
+            extracted_from_zip: false,
+        });
+    }
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("failed to read ROM {}: {e}", path.display()))?;
+    if meta.len() as usize > MAX_ROM_BYTES {
+        return Err(format!(
+            "ROM {} exceeds maximum size of {} MiB",
+            path.display(),
+            MAX_ROM_BYTES / (1024 * 1024)
+        ));
+    }
     let raw = fs::read(path).map_err(|e| format!("failed to read ROM {}: {e}", path.display()))?;
     load_rom_bytes(path, raw, preferred_core)
 }
@@ -47,12 +102,7 @@ pub fn load_rom_bytes(
     raw: Vec<u8>,
     preferred_core: Option<CoreId>,
 ) -> Result<LoadedRom, String> {
-    let stem = source_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("rom")
-        .to_string();
+    let stem = stem_for_path(source_path);
     let filename = source_path
         .file_name()
         .and_then(|s| s.to_str())
@@ -76,6 +126,7 @@ pub fn load_rom_bytes(
         filename,
         data: raw,
         inferred_core,
+        extracted_from_zip: false,
     })
 }
 
@@ -98,7 +149,14 @@ fn extract_zip_rom(
             continue;
         }
         let name = entry.name().to_string();
-        if let Some(core) = CoreId::infer_from_path(Path::new(&name)) {
+        let entry_path = Path::new(&name);
+        if let Some(pref) = preferred_core {
+            if pref.supports_path(entry_path) {
+                chosen = Some((i, name, pref));
+                break;
+            }
+        }
+        if let Some(core) = CoreId::infer_from_path(entry_path) {
             if preferred_core.is_none() || preferred_core == Some(core) {
                 chosen = Some((i, name, core));
                 break;
@@ -111,7 +169,7 @@ fn extract_zip_rom(
 
     let (idx, inner_name, core) = chosen.ok_or_else(|| {
         format!(
-            "ZIP archive {} contains no supported ROM (.nes/.fds/.unf/.gb/.gbc/.gba/.sfc/.smc/.pce/.ws/.wsc)",
+            "ZIP archive {} contains no supported ROM",
             source_path.display()
         )
     })?;
@@ -148,6 +206,7 @@ fn extract_zip_rom(
         filename: base_name,
         data,
         inferred_core: Some(core),
+        extracted_from_zip: true,
     })
 }
 
@@ -224,15 +283,26 @@ mod tests {
         assert_eq!(loaded.stem, "Super Mario");
         assert_eq!(loaded.filename, "mario.nes");
         assert_eq!(loaded.inferred_core, Some(CoreId::Nestopia));
+        assert!(loaded.extracted_from_zip);
         assert_eq!(&loaded.data[0..4], b"NES\x1a");
     }
 
     #[test]
-    fn loads_zipped_snes_pce_wswan_roms() {
-        for (inner, expected) in [
-            ("game.sfc", CoreId::BsnesMercuryPerformance),
-            ("game.pce", CoreId::BeetlePceFast),
-            ("game.wsc", CoreId::BeetleWswan),
+    fn loads_zipped_new_2d_roms_and_preferred_bin() {
+        for (inner, pref, expected) in [
+            ("game.sfc", None, CoreId::BsnesMercuryPerformance),
+            ("game.pce", None, CoreId::BeetlePceFast),
+            ("game.wsc", None, CoreId::BeetleWswan),
+            ("sonic.md", None, CoreId::GenesisPlusGx),
+            ("knuckles.32x", None, CoreId::Picodrive),
+            ("pitfall.a26", None, CoreId::Stella2014),
+            ("combat.bin", Some(CoreId::Stella2014), CoreId::Stella2014),
+            ("slug.ngc", None, CoreId::MednafenNgp),
+            ("chips.lnx", None, CoreId::Handy),
+            ("wario.vb", None, CoreId::MednafenVb),
+            ("ball.mgw", None, CoreId::Gw),
+            ("metal.rom", None, CoreId::Bluemsx),
+            ("celeste.p8.png", None, CoreId::Fake08),
         ] {
             let mut buf = Cursor::new(Vec::new());
             {
@@ -242,10 +312,19 @@ mod tests {
                 zw.write_all(&[0u8; 64]).unwrap();
                 zw.finish().unwrap();
             }
-            let loaded = load_rom_bytes(Path::new("pack.zip"), buf.into_inner(), None).unwrap();
+            let loaded = load_rom_bytes(Path::new("pack.zip"), buf.into_inner(), pref).unwrap();
             assert_eq!(loaded.filename, inner);
             assert_eq!(loaded.inferred_core, Some(expected));
         }
+    }
+
+    #[test]
+    fn strips_double_extension_stem_for_p8_png() {
+        let loaded = load_rom_bytes(Path::new("/roms/celeste.p8.png"), vec![0u8; 32], None).unwrap();
+        assert_eq!(loaded.stem, "celeste");
+        assert_eq!(loaded.filename, "celeste.p8.png");
+        assert_eq!(loaded.inferred_core, Some(CoreId::Fake08));
+        assert!(!loaded.extracted_from_zip);
     }
 
     #[test]

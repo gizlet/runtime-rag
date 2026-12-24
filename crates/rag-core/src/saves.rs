@@ -30,8 +30,12 @@ pub enum DisplayModeId {
 }
 
 impl DisplayModeId {
-    pub fn default_for(_core: CoreId) -> Self {
-        DisplayModeId::Hd2dDynamic
+    pub fn default_for(core: CoreId) -> Self {
+        if core.supports_hd2d_layers() {
+            DisplayModeId::Hd2dDynamic
+        } else {
+            DisplayModeId::SharpPixel
+        }
     }
 
     pub fn is_hd2d(self) -> bool {
@@ -99,6 +103,20 @@ impl DisplayModeId {
                 DisplayModeId::PocketAmberLcd,
                 DisplayModeId::LightCrt,
                 DisplayModeId::SharpPixel,
+            ],
+            CoreId::GenesisPlusGx
+            | CoreId::Picodrive
+            | CoreId::Stella2014
+            | CoreId::MednafenNgp
+            | CoreId::Handy
+            | CoreId::MednafenVb
+            | CoreId::Gw
+            | CoreId::Bluemsx
+            | CoreId::Fake08 => &[
+                DisplayModeId::SharpPixel,
+                DisplayModeId::LightCrt,
+                DisplayModeId::RetroGreenLcd,
+                DisplayModeId::PocketAmberLcd,
             ],
         }
     }
@@ -515,12 +533,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_use_vivid_hd2d_across_all_cores() {
+    fn defaults_use_vivid_hd2d_for_layered_cores_and_sharp_pixel_for_2d_cores() {
         for core in CoreId::ALL {
             let cfg = RagConfig::default_for(core);
-            assert_eq!(cfg.display_mode, DisplayModeId::Hd2dDynamic);
             assert!((cfg.hd2d_depth - 1.6).abs() < 1e-6);
-            assert_eq!(DisplayModeId::modes_for(core)[0], DisplayModeId::Hd2dDynamic);
+            if core.supports_hd2d_layers() {
+                assert_eq!(cfg.display_mode, DisplayModeId::Hd2dDynamic);
+                assert_eq!(DisplayModeId::modes_for(core)[0], DisplayModeId::Hd2dDynamic);
+            } else {
+                assert_eq!(cfg.display_mode, DisplayModeId::SharpPixel);
+                assert_eq!(DisplayModeId::modes_for(core)[0], DisplayModeId::SharpPixel);
+            }
         }
     }
 
