@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Fetch, verify SHA-256, patch (--fuzz=0), and compile the 6 RAG libretro cores.
+"""Fetch, verify SHA-256, patch (--fuzz=0), and compile the 15 RAG libretro cores.
 
 Supports:
   - macOS (aarch64-apple-darwin, x86_64-apple-darwin) -> *_libretro.dylib
   - Windows (x86_64-pc-windows-msvc) -> *_libretro.dll
   - Linux ARM64 (aarch64-unknown-linux-gnu) -> *_libretro.so
-  - WASM Emscripten (wasm32-unknown-emscripten) -> lib*_libretro.a (static archives)
+  - WASM Emscripten (wasm32-unknown-emscripten) -> lib*_libretro.a (static archives, nestopia/gambatte/mgba)
 
 Usage:
   build_cores.py --out DIR [--target TARGET]
-                 [--cores nestopia,gambatte,mgba,bsnes_mercury_performance,beetle_pce_fast,beetle_wswan]
+                 [--cores nestopia,gambatte,...]
                  [--cache-dir DIR] [--work-dir DIR]
+                 [--licenses-dir DIR] [--system-dir DIR]
 """
 
 from __future__ import annotations
@@ -26,6 +27,35 @@ import sys
 import tarfile
 import time
 from urllib.request import Request, urlopen
+
+DEFAULT_CORES = ",".join([
+    "nestopia",
+    "gambatte",
+    "mgba",
+    "bsnes_mercury_performance",
+    "beetle_pce_fast",
+    "beetle_wswan",
+    "genesis_plus_gx",
+    "picodrive",
+    "stella2014",
+    "mednafen_ngp",
+    "handy",
+    "mednafen_vb",
+    "gw",
+    "bluemsx",
+    "fake08",
+])
+
+CORE_BUNDLED_DEPS: dict[str, list[str]] = {
+    "mgba": ["libinih"],
+    "fake08": ["z8lua"],
+    "picodrive": [
+        "picodrive-libpicofe",
+        "picodrive-emu2413",
+        "picodrive-libchdr",
+        "picodrive-dr_libs",
+    ],
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -49,7 +79,7 @@ def fetch_verified(urls: list[str], expected_sha: str, dest: Path) -> Path:
         for attempt in range(3):
             try:
                 print(f"[cores] Downloading {dest.name} from {url} ...", flush=True)
-                req = Request(url, headers={"User-Agent": "gizlet-runtime-rag/0.1"})
+                req = Request(url, headers={"User-Agent": "gizlet-runtime-rag/0.3"})
                 with urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
                     shutil.copyfileobj(resp, out)
                 got = sha256_file(tmp)
@@ -142,18 +172,30 @@ def find_built_artifact(build_dir: Path, stem: str, static: bool) -> Path:
     raise FileNotFoundError(f"Could not locate built artifact for {stem} under {build_dir}")
 
 
+def install_bluemsx_cbios(bluemsx_dir: Path, system_dir: Path) -> None:
+    """Copy ONLY open-source BSD-2-Clause C-BIOS machines & XML DBs (zero proprietary BIOSes)."""
+    src_root = bluemsx_dir / "system" / "bluemsx"
+    dst_root = system_dir / "bluemsx"
+    if dst_root.exists():
+        shutil.rmtree(dst_root)
+    db_src = src_root / "Databases"
+    if db_src.is_dir():
+        shutil.copytree(db_src, dst_root / "Databases")
+    for machine in ("MSX - C-BIOS", "MSX2 - C-BIOS", "MSX2+ - C-BIOS"):
+        m_src = src_root / "Machines" / machine
+        if m_src.is_dir():
+            shutil.copytree(m_src, dst_root / "Machines" / machine)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, help="Output directory for built core artifacts")
     ap.add_argument("--target", default="", help="Target triple (optional; defaults to host)")
-    ap.add_argument(
-        "--cores",
-        default="nestopia,gambatte,mgba,bsnes_mercury_performance,beetle_pce_fast,beetle_wswan",
-        help="Comma-separated core list",
-    )
+    ap.add_argument("--cores", default=DEFAULT_CORES, help="Comma-separated core list")
     ap.add_argument("--cache-dir", default="", help="Tarball download cache directory")
     ap.add_argument("--work-dir", default="", help="Scratch build directory")
     ap.add_argument("--licenses-dir", default="", help="Optional directory to copy upstream core license texts into")
+    ap.add_argument("--system-dir", default="", help="Optional directory to install open-source fallback system data (C-BIOS)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     args = ap.parse_args()
 
@@ -171,14 +213,18 @@ def main() -> None:
     is_macos_arm64 = target == "aarch64-apple-darwin"
     is_msvc = target == "x86_64-pc-windows-msvc" or (not target and os.name == "nt")
 
+    needed_deps: set[str] = set()
+    for c in wanted:
+        needed_deps.update(CORE_BUNDLED_DEPS.get(c, []))
+
     tarballs: dict[str, Path] = {}
     for entry in lock["cores"]:
         if entry["name"] in wanted:
             tarballs[entry["name"]] = fetch_verified(
                 entry["urls"], entry["sha256"], cache_dir / entry["filename"]
             )
-    if "mgba" in wanted:
-        for dep in lock.get("bundled_deps", []):
+    for dep in lock.get("bundled_deps", []):
+        if dep["name"] in needed_deps:
             tarballs[dep["name"]] = fetch_verified(
                 dep["urls"], dep["sha256"], cache_dir / dep["filename"]
             )
@@ -190,10 +236,12 @@ def main() -> None:
         shutil.rmtree(build_root)
     build_root.mkdir(parents=True, exist_ok=True)
 
-    # Extract & patch requested cores
     licenses_dir = Path(args.licenses_dir).resolve() if args.licenses_dir else None
     if licenses_dir:
         licenses_dir.mkdir(parents=True, exist_ok=True)
+    system_dir = Path(args.system_dir).resolve() if args.system_dir else None
+    if system_dir:
+        system_dir.mkdir(parents=True, exist_ok=True)
 
     core_dirs: dict[str, Path] = {}
     for entry in lock["cores"]:
@@ -203,7 +251,8 @@ def main() -> None:
         cdir = src_root / name
         strip_n = int(entry.get("strip_components", 1))
         extract_tar(tarballs[name], cdir, strip_components=strip_n)
-        apply_patch_fuzz0(cdir, repo / entry["patch"])
+        if entry.get("patch"):
+            apply_patch_fuzz0(cdir, repo / entry["patch"])
         if name == "mgba":
             inih_dir = cdir / "src" / "third-party" / "inih"
             inih_tmp = src_root / "_libinih"
@@ -213,7 +262,18 @@ def main() -> None:
                 src_f = inih_tmp / fname
                 if src_f.is_file():
                     shutil.copy2(src_f, inih_dir / fname)
+        elif name == "picodrive":
+            extract_tar(tarballs["picodrive-libpicofe"], cdir / "platform" / "libpicofe", strip_components=1)
+            extract_tar(tarballs["picodrive-emu2413"], cdir / "pico" / "sound" / "emu2413", strip_components=1)
+            extract_tar(tarballs["picodrive-libchdr"], cdir / "pico" / "cd" / "libchdr", strip_components=1)
+            extract_tar(tarballs["picodrive-dr_libs"], cdir / "platform" / "common" / "dr_libs", strip_components=1)
+        elif name == "fake08":
+            extract_tar(tarballs["z8lua"], cdir / "libs" / "z8lua", strip_components=1)
+        elif name == "bluemsx" and system_dir is not None:
+            install_bluemsx_cbios(cdir, system_dir)
+
         if licenses_dir:
+            lic_root = repo / "cores" / "licenses"
             if name == "nestopia" and (cdir / "COPYING").is_file():
                 shutil.copy2(cdir / "COPYING", licenses_dir / "nestopia-GPL-2.0.txt")
             elif name == "gambatte" and (cdir / "COPYING").is_file():
@@ -225,7 +285,6 @@ def main() -> None:
                 if inih_lic.is_file():
                     shutil.copy2(inih_lic, licenses_dir / "libinih-BSD-3-Clause.txt")
             elif name == "bsnes_mercury_performance":
-                lic_root = repo / "cores" / "licenses"
                 for src_name, dst_name in (
                     ("bsnes-mercury-copyright", "bsnes-mercury-copyright.txt"),
                     ("GPL-3.0.txt", "GPL-3.0.txt"),
@@ -235,7 +294,6 @@ def main() -> None:
                     if lic_src.is_file():
                         shutil.copy2(lic_src, licenses_dir / dst_name)
             elif name == "beetle_pce_fast":
-                lic_root = repo / "cores" / "licenses"
                 for src_name, dst_name in (
                     ("beetle-pce-fast-copyright", "beetle-pce-fast-copyright.txt"),
                     ("GPL-2.0.txt", "GPL-2.0.txt"),
@@ -246,7 +304,6 @@ def main() -> None:
                     if lic_src.is_file():
                         shutil.copy2(lic_src, licenses_dir / dst_name)
             elif name == "beetle_wswan":
-                lic_root = repo / "cores" / "licenses"
                 for src_name, dst_name in (
                     ("beetle-wswan-copyright", "beetle-wswan-copyright.txt"),
                     ("GPL-2.0.txt", "GPL-2.0.txt"),
@@ -256,6 +313,31 @@ def main() -> None:
                     lic_src = lic_root / src_name
                     if lic_src.is_file():
                         shutil.copy2(lic_src, licenses_dir / dst_name)
+            elif name == "genesis_plus_gx" and (cdir / "LICENSE.txt").is_file():
+                shutil.copy2(cdir / "LICENSE.txt", licenses_dir / "genesis_plus_gx-LICENSE.txt")
+            elif name == "picodrive" and (cdir / "COPYING").is_file():
+                shutil.copy2(cdir / "COPYING", licenses_dir / "picodrive-COPYING.txt")
+            elif name == "stella2014" and (cdir / "stella" / "license.txt").is_file():
+                shutil.copy2(cdir / "stella" / "license.txt", licenses_dir / "stella2014-GPL-2.0.txt")
+            elif name == "mednafen_ngp" and (cdir / "COPYING").is_file():
+                shutil.copy2(cdir / "COPYING", licenses_dir / "mednafen_ngp-GPL-2.0.txt")
+            elif name == "handy" and (cdir / "lynx" / "license.txt").is_file():
+                shutil.copy2(cdir / "lynx" / "license.txt", licenses_dir / "handy-ZLIB.txt")
+            elif name == "mednafen_vb" and (cdir / "COPYING").is_file():
+                shutil.copy2(cdir / "COPYING", licenses_dir / "mednafen_vb-GPL-2.0.txt")
+            elif name == "gw" and (cdir / "LICENSE").is_file():
+                shutil.copy2(cdir / "LICENSE", licenses_dir / "gw-ZLIB.txt")
+            elif name == "bluemsx":
+                if (cdir / "license.txt").is_file():
+                    shutil.copy2(cdir / "license.txt", licenses_dir / "bluemsx-LICENSE.txt")
+                cbios_lic = cdir / "system" / "bluemsx" / "Machines" / "MSX - C-BIOS" / "cbios.txt"
+                if cbios_lic.is_file():
+                    shutil.copy2(cbios_lic, licenses_dir / "cbios-BSD-2-Clause.txt")
+                gpl2 = lic_root / "GPL-2.0.txt"
+                if gpl2.is_file():
+                    shutil.copy2(gpl2, licenses_dir / "GPL-2.0.txt")
+            elif name == "fake08" and (cdir / "LICENSE.MD").is_file():
+                shutil.copy2(cdir / "LICENSE.MD", licenses_dir / "fake08-MIT.txt")
         core_dirs[name] = cdir
 
     cmake_prefix = []
@@ -280,13 +362,21 @@ def main() -> None:
     if is_msvc:
         common_cmake_flags += ["-A", "x64"]
 
-    # Build Nestopia, Gambatte, bsnes-mercury, Beetle PCE Fast & Beetle WonderSwan via cores/CMakeLists.txt
     cmake_specs = [
         ("nestopia", "NESTOPIA_SRC_DIR", "nestopia_libretro"),
         ("gambatte", "GAMBATTE_SRC_DIR", "gambatte_libretro"),
         ("bsnes_mercury_performance", "BSNES_SRC_DIR", "bsnes_mercury_performance_libretro"),
         ("beetle_pce_fast", "PCE_SRC_DIR", "mednafen_pce_fast_libretro"),
         ("beetle_wswan", "WSWAN_SRC_DIR", "mednafen_wswan_libretro"),
+        ("genesis_plus_gx", "GPGX_SRC_DIR", "genesis_plus_gx_libretro"),
+        ("picodrive", "PICODRIVE_SRC_DIR", "picodrive_libretro"),
+        ("stella2014", "STELLA2014_SRC_DIR", "stella2014_libretro"),
+        ("mednafen_ngp", "NGP_SRC_DIR", "mednafen_ngp_libretro"),
+        ("handy", "HANDY_SRC_DIR", "handy_libretro"),
+        ("mednafen_vb", "VB_SRC_DIR", "mednafen_vb_libretro"),
+        ("gw", "GW_SRC_DIR", "gw_libretro"),
+        ("bluemsx", "BLUEMSX_SRC_DIR", "bluemsx_libretro"),
+        ("fake08", "FAKE08_SRC_DIR", "fake08_libretro"),
     ]
     selected_cmake = [spec for spec in cmake_specs if spec[0] in wanted]
     if selected_cmake:

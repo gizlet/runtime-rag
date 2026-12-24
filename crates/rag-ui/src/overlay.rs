@@ -324,34 +324,37 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
         CoreId::Nestopia => nes_pal_label(cfg.nes_palette, s.zh),
         CoreId::Gambatte => gb_pal_label(cfg.gb_palette, s.zh),
         CoreId::Mgba => if s.zh { "GBA 原机校色" } else { "GBA Color Matrix" },
-        CoreId::BsnesMercuryPerformance
-        | CoreId::BeetlePceFast
-        | CoreId::BeetleWswan => if s.zh { "原机调色板" } else { "Native Palette" },
+        _ => if s.zh { "原机调色板" } else { "Native Palette" },
     };
 
-    let mut rows = vec![
-        list_row(s.display_mode)
-            .icon(Icon::Star)
-            .detail(mode_desc)
-            .trailing(Trailing::Choice(mode_label.to_string()))
-            .key("rag-display-mode")
-            .autofocus()
-            .on_press(OverlayMsg::CycleDisplayMode(1))
-            .on_adjust(OverlayMsg::CycleDisplayMode),
-        list_row(s.hd2d_view)
-            .icon(Icon::Grid)
-            .detail(s.hd2d_view_detail)
-            .trailing(Trailing::Choice(view_label.to_string()))
-            .key("rag-hd2d-view")
-            .on_press(OverlayMsg::CycleViewPreset(1))
-            .on_adjust(OverlayMsg::CycleViewPreset),
-        list_row(s.hd2d_depth)
-            .icon(Icon::Sun)
-            .detail(s.hd2d_depth_detail)
-            .trailing(Trailing::Slider(depth_norm, Some(depth_label)))
-            .key("rag-hd2d-depth")
-            .on_change(OverlayMsg::SetDepth, 0.125),
-    ];
+    let mut rows = vec![list_row(s.display_mode)
+        .icon(Icon::Star)
+        .detail(mode_desc)
+        .trailing(Trailing::Choice(mode_label.to_string()))
+        .key("rag-display-mode")
+        .autofocus()
+        .on_press(OverlayMsg::CycleDisplayMode(1))
+        .on_adjust(OverlayMsg::CycleDisplayMode)];
+
+    if core.supports_hd2d_layers() {
+        rows.push(
+            list_row(s.hd2d_view)
+                .icon(Icon::Grid)
+                .detail(s.hd2d_view_detail)
+                .trailing(Trailing::Choice(view_label.to_string()))
+                .key("rag-hd2d-view")
+                .on_press(OverlayMsg::CycleViewPreset(1))
+                .on_adjust(OverlayMsg::CycleViewPreset),
+        );
+        rows.push(
+            list_row(s.hd2d_depth)
+                .icon(Icon::Sun)
+                .detail(s.hd2d_depth_detail)
+                .trailing(Trailing::Slider(depth_norm, Some(depth_label)))
+                .key("rag-hd2d-depth")
+                .on_change(OverlayMsg::SetDepth, 0.125),
+        );
+    }
 
     if matches!(core, CoreId::Nestopia | CoreId::Gambatte) {
         rows.push(
@@ -708,10 +711,7 @@ pub fn apply_overlay_msg(
                     let next = if dir < 0 { (cur + all.len() - 1) % all.len() } else { (cur + 1) % all.len() };
                     session.config.gb_palette = all[next];
                 }
-                CoreId::Mgba
-                | CoreId::BsnesMercuryPerformance
-                | CoreId::BeetlePceFast
-                | CoreId::BeetleWswan => {}
+                _ => {}
             }
             let _ = session.store.save_config(&session.config);
             None

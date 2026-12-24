@@ -94,7 +94,7 @@ qemu_bin="$qemu_unpack/usr/bin/qemu-aarch64"
 [ -x "$qemu_bin" ] || fail "missing qemu-aarch64 from qemu-user deb"
 cpu="$qemu_bin -cpu cortex-a35"
 
-step "Verify dynamic linking of usr/bin/rag and all 6 patched cores against Runtime 1"
+step "Verify dynamic linking of usr/bin/rag and all 15 shipped cores against Runtime 1"
 lib_path="$rt1/lib:$rootfs/usr/lib/aarch64-linux-gnu"
 ld_so="$rt1/lib/ld-linux-aarch64.so.1"
 cores_dir="$rootfs/usr/lib/aarch64-linux-gnu/libretro"
@@ -124,7 +124,7 @@ for core in "$cores_dir"/*_libretro.so; do
     [ -f "$info" ] || fail "missing core info $info"
 done
 
-step "QEMU Cortex-A35 120-frame headless smoke tests across NES, GB, GBC, GBA, SNES, PCE, WS, WSC"
+step "QEMU Cortex-A35 120-frame headless smoke tests across all 15 cores (+ PCE-CD .cue and .p8.png)"
 $cpu "$launch_bin" --version | grep -q 'io\.gizlet\.runtime-rag' || fail "launch --version failed under QEMU"
 $cpu "$launch_bin" --help 2>&1 | grep -q 'usage: launch run' || fail "launch --help failed under QEMU"
 
@@ -137,8 +137,9 @@ python3 -I "$make_roms" "$roms"
 run_core_qemu() {
     core_name=$1
     rom_name=$2
-    save_sub="$work/qemu-save-$rom_name"
-    log_file="$work/qemu-${rom_name}.log"
+    save_key=$(printf '%s' "$rom_name" | tr '/' '_')
+    save_sub="$work/qemu-save-$save_key"
+    log_file="$work/qemu-${save_key}.log"
     mkdir -p "$save_sub"
     if ! $rag_run run --headless --core "$core_name" --cores-dir "$cores_dir" \
         --save "$save_sub" --max-frames 120 --no-auto-resume --verbose \
@@ -163,8 +164,19 @@ run_core_qemu gambatte test.gbc
 run_core_qemu mgba test.gba
 run_core_qemu bsnes_mercury_performance test.sfc
 run_core_qemu beetle_pce_fast test.pce
+run_core_qemu beetle_pce_fast pce_cd/test.cue
 run_core_qemu beetle_wswan test.ws
 run_core_qemu beetle_wswan test.wsc
+run_core_qemu genesis_plus_gx test.md
+run_core_qemu picodrive test.32x
+run_core_qemu stella2014 test.a26
+run_core_qemu mednafen_ngp test.ngp
+run_core_qemu handy test.o
+run_core_qemu mednafen_vb test.vb
+run_core_qemu gw test.mgw
+run_core_qemu bluemsx test.rom
+run_core_qemu fake08 test.p8
+run_core_qemu fake08 test.p8.png
 
 step "QEMU Cortex-A35 HD-2D layer callback smoke tests for new cores (SNES, PCE, WS, WSC)"
 run_core_layers_qemu() {

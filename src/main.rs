@@ -189,7 +189,7 @@ fn print_usage() {
            rag run [OPTIONS] <rom_path>\n\
            rag --version | --help\n\n\
          Options:\n\
-           --core <nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan|nes|gb|gbc|gba|snes|sfc|pce|ws|wsc>  Select core (default: auto-infer)\n\
+           --core <nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan|genesis_plus_gx|picodrive|stella2014|mednafen_ngp|handy|mednafen_vb|gw|bluemsx|fake08>  Select core (default: auto-infer)\n\
            --cores-dir <dir>                               Directory containing *_libretro cores\n\
            --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
            --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|retro-green-lcd|pocket-amber-lcd|hd2d-static|hd2d-dynamic>\n\
@@ -476,7 +476,16 @@ fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
     let core_id = static_core_id
         .or(opts.core_override)
         .or(rom.inferred_core)
-        .ok_or_else(|| format!("cannot infer core for {}; pass --core", opts.rom_path.display()))?;
+        .ok_or_else(|| {
+            if CoreId::is_ambiguous_cue_path(&opts.rom_path) {
+                format!(
+                    "ambiguous disc image {}: pass --core genesis_plus_gx (Sega CD), --core beetle_pce_fast (PCE-CD), or --core picodrive",
+                    opts.rom_path.display()
+                )
+            } else {
+                format!("cannot infer core for {}; pass --core", opts.rom_path.display())
+            }
+        })?;
 
     let save_dir = opts.save_dir.clone().unwrap_or_else(|| {
         PathBuf::from("save").join(&rom.stem)

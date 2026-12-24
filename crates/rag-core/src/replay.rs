@@ -167,6 +167,15 @@ impl ReplayRecorder {
             CoreId::BsnesMercuryPerformance => 4,
             CoreId::BeetlePceFast => 5,
             CoreId::BeetleWswan => 6,
+            CoreId::GenesisPlusGx => 7,
+            CoreId::Picodrive => 8,
+            CoreId::Stella2014 => 9,
+            CoreId::MednafenNgp => 10,
+            CoreId::Handy => 11,
+            CoreId::MednafenVb => 12,
+            CoreId::Gw => 13,
+            CoreId::Bluemsx => 14,
+            CoreId::Fake08 => 15,
         });
         buf.extend_from_slice(&[0u8; 3]); // reserved
         buf.extend_from_slice(&(kf_lz4.len() as u32).to_le_bytes());

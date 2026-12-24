@@ -204,6 +204,62 @@ fn finish_takeover_replay_transition(
     *mode = PlayMode::Live;
 }
 
+/// Resolve the libretro `RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY` path for `core_id`.
+///
+/// Priority order:
+/// 1. `<save_dir>/system` (`/save/system`) when user-supplied firmware/BIOS files exist there.
+/// 2. `<rom_dir>/bios` and `/run/content/bios`.
+/// 3. `<rom_dir>` and `/run/content`.
+/// 4. For `bluemsx` only: bundled open-source C-BIOS fallback (`system/bluemsx` beside cores or
+///    `/usr/share/libretro/system/bluemsx`) containing zero proprietary BIOS ROMs.
+/// 5. Fallback: `<save_dir>/system`.
+#[cfg(not(target_os = "emscripten"))]
+pub fn resolve_system_dir(
+    core_id: CoreId,
+    save_system_dir: &Path,
+    rom_path: &Path,
+    core_lib_path: Option<&Path>,
+) -> PathBuf {
+    let markers: &[&str] = match core_id {
+        CoreId::BeetlePceFast => &["syscard3.pce", "syscard2.pce", "syscard1.pce", "gexpress.pce"],
+        CoreId::GenesisPlusGx | CoreId::Picodrive => {
+            &["bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"]
+        }
+        CoreId::Handy => &["lynxboot.img"],
+        CoreId::Bluemsx => &["Machines"],
+        _ => &[],
+    };
+    if markers.is_empty() {
+        return save_system_dir.to_path_buf();
+    }
+
+    let mut candidates: Vec<PathBuf> = vec![save_system_dir.to_path_buf()];
+    if let Some(rom_dir) = rom_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        candidates.push(rom_dir.join("bios"));
+    }
+    candidates.push(PathBuf::from("/run/content/bios"));
+    if let Some(rom_dir) = rom_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        candidates.push(rom_dir.to_path_buf());
+    }
+    candidates.push(PathBuf::from("/run/content"));
+
+    if core_id == CoreId::Bluemsx {
+        if let Some(lib_dir) = core_lib_path.and_then(|p| p.parent()) {
+            candidates.push(lib_dir.join("system").join("bluemsx"));
+            candidates.push(lib_dir.join("..").join("system").join("bluemsx"));
+            candidates.push(lib_dir.join("../../../share/libretro/system/bluemsx"));
+        }
+        candidates.push(PathBuf::from("/usr/share/libretro/system/bluemsx"));
+    }
+
+    for cand in candidates {
+        if markers.iter().any(|m| cand.join(m).exists()) {
+            return cand;
+        }
+    }
+    save_system_dir.to_path_buf()
+}
+
 impl EmulatorSession {
     #[cfg(not(target_os = "emscripten"))]
     pub fn open_dynamic(
@@ -216,9 +272,15 @@ impl EmulatorSession {
         session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let store = SaveStore::new(save_dir, rom.stem.clone());
+        let system_dir = resolve_system_dir(
+            core_id,
+            &store.system_dir(),
+            &rom.source_path,
+            Some(core_lib_path),
+        );
         let core = LibretroCore::load_dynamic(
             core_lib_path,
-            &store.system_dir(),
+            &system_dir,
             &store.saves_dir(),
             verbose,
         )?;
@@ -265,10 +327,19 @@ impl EmulatorSession {
                 config.wswan_rotation.wswan_option_value(),
             );
         }
-        core.set_layers_enabled(session_display_mode.unwrap_or(config.display_mode).is_hd2d());
+        core.set_layers_enabled(
+            core_id.supports_hd2d_layers()
+                && session_display_mode.unwrap_or(config.display_mode).is_hd2d(),
+        );
 
         let staging_dir = store.root.join("logs");
-        core.load_game(&rom.filename, &rom.data, &staging_dir)?;
+        core.load_game(
+            &rom.source_path,
+            &rom.filename,
+            &rom.data,
+            rom.extracted_from_zip,
+            &staging_dir,
+        )?;
 
         // Restore RetroArch-compatible `/save/saves/<stem>.srm` battery SRAM and `.rtc` clock data.
         let mut last_sram_hash = 0u64;
@@ -378,7 +449,8 @@ impl EmulatorSession {
         if !mode.is_hd2d() {
             self.ensure_video_synced();
         }
-        self.core.set_layers_enabled(mode.is_hd2d());
+        self.core
+            .set_layers_enabled(self.core_id.supports_hd2d_layers() && mode.is_hd2d());
         if let Some(active) = &mut self.session_display_mode {
             *active = mode;
         } else {
@@ -435,7 +507,8 @@ impl EmulatorSession {
     ) {
         self.audio_out.clear();
         self.active_speed = speed.clamp(0.25, 4.0);
-        self.core.set_layers_enabled(self.display_mode().is_hd2d());
+        self.core
+            .set_layers_enabled(self.core_id.supports_hd2d_layers() && self.display_mode().is_hd2d());
 
         match self.mode {
             PlayMode::Paused | PlayMode::RewindScrub => return,
@@ -463,7 +536,8 @@ impl EmulatorSession {
                 let will_capture = self.config.rewind_enabled && self.rewind.will_capture_next();
                 let suppress_video = !is_last && !will_capture;
                 let allow_run_ahead = steps == 1 && is_last;
-                let skip_2d = self.display_mode().is_hd2d()
+                let skip_2d = self.core_id.supports_hd2d_layers()
+                    && self.display_mode().is_hd2d()
                     && !will_capture
                     && self.video.width > 0;
                 if is_last {
@@ -1265,5 +1339,48 @@ mod tests {
             replay_rec.build_playback(60, 0.5).is_none(),
             "replay recorder must be invalidated after toggling a cheat"
         );
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    #[test]
+    fn resolves_pce_cd_syscard_bios_priority() {
+        let base = std::env::temp_dir().join(format!("rag-bios-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let save_sys = base.join("save/system");
+        let content_dir = base.join("content");
+        let content_bios = content_dir.join("bios");
+        let rom_path = content_dir.join("game.cue");
+        std::fs::create_dir_all(&save_sys).unwrap();
+        std::fs::create_dir_all(&content_bios).unwrap();
+        std::fs::write(&rom_path, b"FILE \"track01.bin\" BINARY\n").unwrap();
+
+        // Fallback when no syscard3.pce exists anywhere
+        assert_eq!(
+            resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
+            save_sys
+        );
+
+        // Content root syscard3.pce
+        std::fs::write(content_dir.join("syscard3.pce"), b"bios").unwrap();
+        assert_eq!(
+            resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
+            content_dir
+        );
+
+        // <content>/bios/syscard3.pce takes priority over <content>/syscard3.pce
+        std::fs::write(content_bios.join("syscard3.pce"), b"bios").unwrap();
+        assert_eq!(
+            resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
+            content_bios
+        );
+
+        // /save/system/syscard3.pce takes highest priority
+        std::fs::write(save_sys.join("syscard3.pce"), b"bios").unwrap();
+        assert_eq!(
+            resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
+            save_sys
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

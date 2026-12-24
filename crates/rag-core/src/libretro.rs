@@ -46,9 +46,12 @@ const RETRO_ENVIRONMENT_EXPERIMENTAL: c_uint = 0x10000;
 const RETRO_ENVIRONMENT_SET_ROTATION: c_uint = 1;
 const RETRO_ENVIRONMENT_GET_OVERSCAN: c_uint = 2;
 const RETRO_ENVIRONMENT_GET_CAN_DUPE: c_uint = 3;
+const RETRO_ENVIRONMENT_SET_MESSAGE: c_uint = 6;
+const RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL: c_uint = 8;
 const RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
+const RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: c_uint = 13;
 const RETRO_ENVIRONMENT_GET_VARIABLE: c_uint = 15;
 const RETRO_ENVIRONMENT_SET_VARIABLES: c_uint = 16;
 const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: c_uint = 17;
@@ -60,11 +63,14 @@ const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
 const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
 const RETRO_ENVIRONMENT_SET_MEMORY_MAPS: c_uint = 36 | RETRO_ENVIRONMENT_EXPERIMENTAL;
 const RETRO_ENVIRONMENT_SET_GEOMETRY: c_uint = 37;
+const RETRO_ENVIRONMENT_GET_LANGUAGE: c_uint = 39;
+const RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS: c_uint = 44;
 const RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: c_uint = 51 | RETRO_ENVIRONMENT_EXPERIMENTAL;
 const RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: c_uint = 52;
 const RETRO_ENVIRONMENT_SET_CORE_OPTIONS: c_uint = 53;
 const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: c_uint = 54;
 const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: c_uint = 55;
+const RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY: c_uint = 63;
 const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: c_uint = 67;
 const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: c_uint = 68;
 const RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: c_uint = 47 | RETRO_ENVIRONMENT_EXPERIMENTAL;
@@ -129,6 +135,15 @@ struct RetroVariable {
 struct RetroRumbleInterface {
     set_rumble_state: Option<unsafe extern "C" fn(port: c_uint, effect: c_uint, strength: u16) -> bool>,
 }
+
+#[cfg(not(target_os = "emscripten"))]
+#[repr(C)]
+struct RetroLogCallback {
+    log: Option<unsafe extern "C" fn(level: c_uint, fmt: *const c_char)>,
+}
+
+#[cfg(not(target_os = "emscripten"))]
+unsafe extern "C" fn on_retro_log(_level: c_uint, _fmt: *const c_char) {}
 
 type RetroEnvironmentCb = unsafe extern "C" fn(cmd: c_uint, data: *mut c_void) -> bool;
 type RetroVideoRefreshCb = unsafe extern "C" fn(data: *const c_void, width: c_uint, height: c_uint, pitch: usize);
@@ -440,7 +455,22 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 }
                 true
             }
-            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => false,
+            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
+                #[cfg(not(target_os = "emscripten"))]
+                {
+                    if data.is_null() {
+                        return false;
+                    }
+                    unsafe {
+                        (*(data as *mut RetroLogCallback)).log = Some(on_retro_log);
+                    }
+                    true
+                }
+                #[cfg(target_os = "emscripten")]
+                {
+                    false
+                }
+            }
             RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE => {
                 if !data.is_null() {
                     unsafe {
@@ -494,6 +524,13 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 }
                 true
             }
+            RETRO_ENVIRONMENT_GET_LANGUAGE => {
+                if !data.is_null() {
+                    // 0 = RETRO_LANGUAGE_ENGLISH
+                    unsafe { *(data as *mut c_uint) = 0 };
+                }
+                true
+            }
             RETRO_ENVIRONMENT_SET_CORE_OPTIONS
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY
@@ -502,7 +539,12 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
             | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
             | RETRO_ENVIRONMENT_SET_MEMORY_MAPS
-            | RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => true,
+            | RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME
+            | RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
+            | RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS
+            | RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE
+            | RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY
+            | RETRO_ENVIRONMENT_SET_MESSAGE => true,
             // Returning false tells cores such as beetle-wswan to perform software rotation.
             RETRO_ENVIRONMENT_SET_ROTATION => false,
             _ => false,
@@ -890,31 +932,43 @@ impl LibretroCore {
 
     pub fn load_game(
         &mut self,
+        source_path: &Path,
         rom_filename: &str,
         rom_bytes: &[u8],
+        extracted_from_zip: bool,
         staging_dir: &Path,
     ) -> Result<(), String> {
-        let mut path_for_core = rom_filename.to_string();
+        let mut path_for_core = if !extracted_from_zip && source_path.is_file() {
+            source_path.to_string_lossy().into_owned()
+        } else {
+            rom_filename.to_string()
+        };
         let mut temp_file = None;
 
         if self.need_fullpath {
-            let _ = std::fs::create_dir_all(staging_dir);
-            let sanitized: String = rom_filename
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-                .collect();
-            let dest = staging_dir.join(format!("staged_{sanitized}"));
-            std::fs::write(&dest, rom_bytes)
-                .map_err(|e| format!("failed staging ROM {}: {e}", dest.display()))?;
-            path_for_core = dest.to_string_lossy().into_owned();
-            temp_file = Some(dest);
+            if extracted_from_zip || !source_path.is_file() {
+                let _ = std::fs::create_dir_all(staging_dir);
+                let sanitized: String = rom_filename
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+                    .collect();
+                let dest = staging_dir.join(format!("staged_{sanitized}"));
+                std::fs::write(&dest, rom_bytes)
+                    .map_err(|e| format!("failed staging ROM {}: {e}", dest.display()))?;
+                path_for_core = dest.to_string_lossy().into_owned();
+                temp_file = Some(dest);
+            }
         }
 
         let c_path = CString::new(path_for_core.as_bytes())
             .unwrap_or_else(|_| CString::new("rom.bin").unwrap());
         let info = RetroGameInfo {
             path: c_path.as_ptr(),
-            data: if self.need_fullpath { std::ptr::null() } else { rom_bytes.as_ptr() as *const c_void },
+            data: if self.need_fullpath || rom_bytes.is_empty() {
+                std::ptr::null()
+            } else {
+                rom_bytes.as_ptr() as *const c_void
+            },
             size: if self.need_fullpath { 0 } else { rom_bytes.len() },
             meta: std::ptr::null(),
         };
