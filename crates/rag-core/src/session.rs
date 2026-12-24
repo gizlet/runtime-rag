@@ -9,9 +9,7 @@ use crate::rewind::RewindBuffer;
 use crate::rom::LoadedRom;
 use crate::saves::{now_unix, DisplayModeId, GameMeta, RagConfig, SaveStore};
 use crate::wsola::{StereoResampler, WsolaStretcher, OUTPUT_SAMPLE_RATE};
-use std::path::PathBuf;
-#[cfg(not(target_os = "emscripten"))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayMode {
@@ -204,35 +202,39 @@ fn finish_takeover_replay_transition(
     *mode = PlayMode::Live;
 }
 
+/// Populate `dst` from `src` inside a merged per-session system directory.
+#[cfg(not(target_os = "emscripten"))]
+fn link_or_copy_firmware(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(src, dst).is_ok() {
+            return Ok(());
+        }
+    }
+    if std::fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst).map(|_| ())
+}
+
 /// Resolve the libretro `RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY` path for `core_id`.
 ///
-/// Priority order:
-/// 1. `<save_dir>/system` (`/save/system`) when user-supplied firmware/BIOS files exist there.
-/// 2. `<rom_dir>/bios` and `/run/content/bios`.
-/// 3. `<rom_dir>` and `/run/content`.
+/// Priority order (applied per firmware file so an unrelated BIOS in a higher-priority
+/// directory never hides the required BIOS in a lower-priority directory):
+/// 1. `<save_dir>/system` (`/save/system`)
+/// 2. `<rom_dir>/bios` and `/run/content/bios`
+/// 3. `<rom_dir>` and `/run/content`
 /// 4. For `bluemsx` only: bundled open-source C-BIOS fallback (`system/bluemsx` beside cores or
 ///    `/usr/share/libretro/system/bluemsx`) containing zero proprietary BIOS ROMs.
 /// 5. Fallback: `<save_dir>/system`.
 #[cfg(not(target_os = "emscripten"))]
-pub fn resolve_system_dir(
+pub fn resolve_system_dir_with_staging(
     core_id: CoreId,
     save_system_dir: &Path,
     rom_path: &Path,
     core_lib_path: Option<&Path>,
+    staging_dir: &Path,
 ) -> PathBuf {
-    let markers: &[&str] = match core_id {
-        CoreId::BeetlePceFast => &["syscard3.pce", "syscard2.pce", "syscard1.pce", "gexpress.pce"],
-        CoreId::GenesisPlusGx | CoreId::Picodrive => {
-            &["bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"]
-        }
-        CoreId::Handy => &["lynxboot.img"],
-        CoreId::Bluemsx => &["Machines"],
-        _ => &[],
-    };
-    if markers.is_empty() {
-        return save_system_dir.to_path_buf();
-    }
-
     let mut candidates: Vec<PathBuf> = vec![save_system_dir.to_path_buf()];
     if let Some(rom_dir) = rom_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         candidates.push(rom_dir.join("bios"));
@@ -250,14 +252,119 @@ pub fn resolve_system_dir(
             candidates.push(lib_dir.join("../../../share/libretro/system/bluemsx"));
         }
         candidates.push(PathBuf::from("/usr/share/libretro/system/bluemsx"));
+        for cand in candidates {
+            if cand.join("Machines").is_dir() {
+                return cand;
+            }
+        }
+        return save_system_dir.to_path_buf();
     }
 
-    for cand in candidates {
-        if markers.iter().any(|m| cand.join(m).exists()) {
-            return cand;
+    let markers: &[&str] = match core_id {
+        CoreId::BeetlePceFast => &["syscard3.pce", "syscard2.pce", "syscard1.pce", "gexpress.pce"],
+        CoreId::GenesisPlusGx | CoreId::Picodrive => {
+            &["bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"]
+        }
+        CoreId::Handy => &["lynxboot.img"],
+        _ => &[],
+    };
+    if markers.is_empty() {
+        return save_system_dir.to_path_buf();
+    }
+
+    // Resolve each firmware file independently so higher-priority directories override
+    // matching filenames without hiding distinct required BIOS files in later directories.
+    let mut resolved: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
+    for &marker in markers {
+        for cand in &candidates {
+            let file = cand.join(marker);
+            if file.is_file() {
+                resolved.push((marker, file, cand.clone()));
+                break;
+            }
         }
     }
-    save_system_dir.to_path_buf()
+    if resolved.is_empty() {
+        return save_system_dir.to_path_buf();
+    }
+    let first_dir = &resolved[0].2;
+    if resolved.iter().all(|(_, _, dir)| dir == first_dir) {
+        return first_dir.clone();
+    }
+
+    let merged = staging_dir.join("system").join(core_id.canonical_name());
+    let _ = std::fs::remove_dir_all(&merged);
+    if std::fs::create_dir_all(&merged).is_ok() {
+        let mut all_ok = true;
+        for (marker, src, _) in &resolved {
+            if link_or_copy_firmware(src, &merged.join(marker)).is_err() {
+                all_ok = false;
+                break;
+            }
+        }
+        if all_ok {
+            return merged;
+        }
+    }
+    first_dir.clone()
+}
+
+#[cfg(not(target_os = "emscripten"))]
+pub fn resolve_system_dir(
+    core_id: CoreId,
+    save_system_dir: &Path,
+    rom_path: &Path,
+    core_lib_path: Option<&Path>,
+) -> PathBuf {
+    let staging = save_system_dir
+        .parent()
+        .unwrap_or(save_system_dir)
+        .join("logs");
+    resolve_system_dir_with_staging(core_id, save_system_dir, rom_path, core_lib_path, &staging)
+}
+
+/// When `system_dir` contains only open-source C-BIOS machine definitions (the bundled
+/// blueMSX fallback without proprietary BIOS machines), pick an explicit C-BIOS machine
+/// for cartridge formats so blueMSX never requests an unbundled proprietary machine.
+pub fn bluemsx_cbios_machine_for(system_dir: &Path, rom_filename: &str) -> Option<&'static str> {
+    let machines_dir = system_dir.join("Machines");
+    let entries = std::fs::read_dir(&machines_dir).ok()?;
+    let mut has_cbios = false;
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.eq_ignore_ascii_case("Shared Roms") {
+            continue;
+        }
+        if name.contains("C-BIOS") {
+            has_cbios = true;
+        } else {
+            // User-provided full machine definitions exist; let blueMSX Auto select normally.
+            return None;
+        }
+    }
+    if !has_cbios {
+        return None;
+    }
+
+    let ext = Path::new(rom_filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let preferred: &[&str] = match ext.as_deref() {
+        Some("mx1") => &["MSX - C-BIOS", "MSX2 - C-BIOS", "MSX2+ - C-BIOS"],
+        Some("mx2") => &["MSX2 - C-BIOS", "MSX2+ - C-BIOS", "MSX - C-BIOS"],
+        // C-BIOS has no disk/tape/ColecoVision BIOS ROMs.
+        Some("dsk") | Some("cas") | Some("col") => return None,
+        _ => &["MSX2+ - C-BIOS", "MSX2 - C-BIOS", "MSX - C-BIOS"],
+    };
+    preferred
+        .iter()
+        .copied()
+        .find(|m| machines_dir.join(m).is_dir())
 }
 
 impl EmulatorSession {
@@ -272,11 +379,13 @@ impl EmulatorSession {
         session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let store = SaveStore::new(save_dir, rom.stem.clone());
-        let system_dir = resolve_system_dir(
+        let staging_dir = store.root.join("logs");
+        let system_dir = resolve_system_dir_with_staging(
             core_id,
             &store.system_dir(),
             &rom.source_path,
             Some(core_lib_path),
+            &staging_dir,
         );
         let core = LibretroCore::load_dynamic(
             core_lib_path,
@@ -284,7 +393,15 @@ impl EmulatorSession {
             &store.saves_dir(),
             verbose,
         )?;
-        Self::finish_open(core_id, core, rom, store, allow_auto_resume, session_display_mode)
+        Self::finish_open(
+            core_id,
+            core,
+            rom,
+            store,
+            &system_dir,
+            allow_auto_resume,
+            session_display_mode,
+        )
     }
 
     #[cfg(feature = "static-core")]
@@ -297,8 +414,17 @@ impl EmulatorSession {
         session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let store = SaveStore::new(save_dir, rom.stem.clone());
-        let core = LibretroCore::load_static(&store.system_dir(), &store.saves_dir(), verbose)?;
-        Self::finish_open(core_id, core, rom, store, allow_auto_resume, session_display_mode)
+        let system_dir = store.system_dir();
+        let core = LibretroCore::load_static(&system_dir, &store.saves_dir(), verbose)?;
+        Self::finish_open(
+            core_id,
+            core,
+            rom,
+            store,
+            &system_dir,
+            allow_auto_resume,
+            session_display_mode,
+        )
     }
 
     fn finish_open(
@@ -306,6 +432,7 @@ impl EmulatorSession {
         mut core: LibretroCore,
         rom: LoadedRom,
         store: SaveStore,
+        system_dir: &Path,
         allow_auto_resume: bool,
         session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
@@ -326,6 +453,10 @@ impl EmulatorSession {
                 "wswan_rotate_display",
                 config.wswan_rotation.wswan_option_value(),
             );
+        } else if core_id == CoreId::Bluemsx {
+            if let Some(cbios_machine) = bluemsx_cbios_machine_for(system_dir, &rom.filename) {
+                core.set_variable("bluemsx_msxtype", cbios_machine);
+            }
         }
         core.set_layers_enabled(
             core_id.supports_hd2d_layers()
@@ -1354,32 +1485,68 @@ mod tests {
         std::fs::create_dir_all(&content_bios).unwrap();
         std::fs::write(&rom_path, b"FILE \"track01.bin\" BINARY\n").unwrap();
 
-        // Fallback when no syscard3.pce exists anywhere
+        // Fallback when no syscard exists anywhere
         assert_eq!(
             resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
             save_sys
         );
 
         // Content root syscard3.pce
-        std::fs::write(content_dir.join("syscard3.pce"), b"bios").unwrap();
+        std::fs::write(content_dir.join("syscard3.pce"), b"root-bios3").unwrap();
         assert_eq!(
             resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
             content_dir
         );
 
         // <content>/bios/syscard3.pce takes priority over <content>/syscard3.pce
-        std::fs::write(content_bios.join("syscard3.pce"), b"bios").unwrap();
+        std::fs::write(content_bios.join("syscard3.pce"), b"dir-bios3").unwrap();
         assert_eq!(
             resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
             content_bios
         );
 
-        // /save/system/syscard3.pce takes highest priority
-        std::fs::write(save_sys.join("syscard3.pce"), b"bios").unwrap();
-        assert_eq!(
-            resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None),
-            save_sys
-        );
+        // Unrelated syscard2.pce in /save/system must NOT hide <content>/bios/syscard3.pce
+        std::fs::write(save_sys.join("syscard2.pce"), b"save-bios2").unwrap();
+        let merged = resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None);
+        assert_eq!(std::fs::read(merged.join("syscard2.pce")).unwrap(), b"save-bios2");
+        assert_eq!(std::fs::read(merged.join("syscard3.pce")).unwrap(), b"dir-bios3");
+
+        // /save/system/syscard3.pce takes highest priority (and all markers now live in save_sys)
+        std::fs::write(save_sys.join("syscard3.pce"), b"save-bios3").unwrap();
+        let sys_dir = resolve_system_dir(CoreId::BeetlePceFast, &save_sys, &rom_path, None);
+        assert_eq!(sys_dir, save_sys);
+        assert_eq!(std::fs::read(sys_dir.join("syscard3.pce")).unwrap(), b"save-bios3");
+
+        // Sega CD: Japanese BIOS in /save/system must NOT hide US BIOS in <content>/bios
+        std::fs::write(save_sys.join("bios_CD_J.bin"), b"jp").unwrap();
+        std::fs::write(content_bios.join("bios_CD_U.bin"), b"us").unwrap();
+        let scd_dir = resolve_system_dir(CoreId::GenesisPlusGx, &save_sys, &rom_path, None);
+        assert_eq!(std::fs::read(scd_dir.join("bios_CD_J.bin")).unwrap(), b"jp");
+        assert_eq!(std::fs::read(scd_dir.join("bios_CD_U.bin")).unwrap(), b"us");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn selects_bluemsx_cbios_machine_only_for_cbios_fallback() {
+        let base = std::env::temp_dir().join(format!("rag-cbios-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let machines = base.join("Machines");
+        std::fs::create_dir_all(machines.join("MSX - C-BIOS")).unwrap();
+        std::fs::create_dir_all(machines.join("MSX2 - C-BIOS")).unwrap();
+        std::fs::create_dir_all(machines.join("MSX2+ - C-BIOS")).unwrap();
+
+        assert_eq!(bluemsx_cbios_machine_for(&base, "game.mx1"), Some("MSX - C-BIOS"));
+        assert_eq!(bluemsx_cbios_machine_for(&base, "game.mx2"), Some("MSX2 - C-BIOS"));
+        assert_eq!(bluemsx_cbios_machine_for(&base, "game.rom"), Some("MSX2+ - C-BIOS"));
+        assert_eq!(bluemsx_cbios_machine_for(&base, "disk.dsk"), None);
+        assert_eq!(bluemsx_cbios_machine_for(&base, "tape.cas"), None);
+        assert_eq!(bluemsx_cbios_machine_for(&base, "coleco.col"), None);
+
+        // Once a user-provided non-C-BIOS machine exists, defer to blueMSX Auto.
+        std::fs::create_dir_all(machines.join("MSX2")).unwrap();
+        assert_eq!(bluemsx_cbios_machine_for(&base, "game.rom"), None);
+        assert_eq!(bluemsx_cbios_machine_for(&base, "game.mx1"), None);
 
         let _ = std::fs::remove_dir_all(&base);
     }

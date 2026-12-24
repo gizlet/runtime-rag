@@ -132,27 +132,31 @@ def apply_patch_fuzz0(src_dir: Path, patch_file: Path) -> None:
             )
             if res.returncode == 0:
                 return
+            # Retry with git apply --ignore-whitespace when upstream files use CRLF (e.g. Windows).
+            git_bin = shutil.which("git")
+            if git_bin:
+                res_git = subprocess.run(
+                    [git_bin, "apply", "--ignore-whitespace", "-p1", str(patch_file.resolve())],
+                    cwd=str(src_dir),
+                    capture_output=True,
+                )
+                if res_git.returncode == 0:
+                    return
             sys.stderr.write(res.stderr.decode(errors="replace"))
             sys.stderr.write(res.stdout.decode(errors="replace"))
             raise RuntimeError(f"patch failed on {src_dir} with {patch_file}")
-    # Fallback (e.g. Windows runners with Git for Windows): git apply --C=0
+    # Fallback (e.g. Windows runners with Git for Windows): git apply
     git_bin = shutil.which("git")
     if not git_bin:
         raise RuntimeError("Neither `patch` nor `git` found in PATH")
     res = subprocess.run(
-        [git_bin, "apply", "--directory", str(src_dir), "-p1", "--unidiff-zero", str(patch_file)],
+        [git_bin, "apply", "--ignore-whitespace", "-p1", str(patch_file.resolve())],
+        cwd=str(src_dir),
         capture_output=True,
     )
     if res.returncode != 0:
-        # Try with cwd=src_dir (git apply outside a git repo supports --unsafe-paths / cwd)
-        res2 = subprocess.run(
-            [git_bin, "apply", "-p1", str(patch_file.resolve())],
-            cwd=str(src_dir),
-            capture_output=True,
-        )
-        if res2.returncode != 0:
-            sys.stderr.write(res2.stderr.decode(errors="replace"))
-            raise RuntimeError(f"git apply failed on {src_dir} with {patch_file}")
+        sys.stderr.write(res.stderr.decode(errors="replace"))
+        raise RuntimeError(f"git apply failed on {src_dir} with {patch_file}")
 
 
 def run_cmd(cmd: list[str], env: dict | None = None) -> None:

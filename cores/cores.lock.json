@@ -100,7 +100,8 @@
       "urls": [
         "https://github.com/libretro/picodrive/archive/dbdec263599e9aed2a845899ee7e2c32ee74ef0c.tar.gz"
       ],
-      "sha256": "4621bf999f23867d619f05bbbde7e29ed32b7ce0ea84297f53ff2b9157c7c284"
+      "sha256": "4621bf999f23867d619f05bbbde7e29ed32b7ce0ea84297f53ff2b9157c7c284",
+      "patch": "cores/patches/picodrive-msvc.patch"
     },
     {
       "name": "stella2014",
@@ -179,7 +180,8 @@
       "urls": [
         "https://github.com/jtothebell/fake-08/archive/814991a2571ad3970e386cef48f3b148aa1c27b9.tar.gz"
       ],
-      "sha256": "c3ac9b0b93c0e4caa473128a48585e16c4304f8a1aa1b170f8622985202a852c"
+      "sha256": "c3ac9b0b93c0e4caa473128a48585e16c4304f8a1aa1b170f8622985202a852c",
+      "patch": "cores/patches/fake08-msvc.patch"
     }
   ],
   "bundled_deps": [

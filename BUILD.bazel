@@ -13,6 +13,8 @@ exports_files([
     "cores/patches/beetle-wswan-gizlet-layers.patch",
     "cores/patches/stella2014-msvc.patch",
     "cores/patches/mednafen-vb-msvc.patch",
+    "cores/patches/picodrive-msvc.patch",
+    "cores/patches/fake08-msvc.patch",
     "cores/info/nestopia_libretro.info",
     "cores/info/gambatte_libretro.info",
     "cores/info/mgba_libretro.info",
