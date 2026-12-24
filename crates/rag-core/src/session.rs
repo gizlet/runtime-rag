@@ -207,8 +207,10 @@ fn finish_takeover_replay_transition(
 fn link_or_copy_firmware(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        if std::os::unix::fs::symlink(src, dst).is_ok() {
-            return Ok(());
+        if let Ok(abs_src) = std::fs::canonicalize(src) {
+            if std::os::unix::fs::symlink(&abs_src, dst).is_ok() {
+                return Ok(());
+            }
         }
     }
     if std::fs::hard_link(src, dst).is_ok() {
@@ -235,13 +237,20 @@ pub fn resolve_system_dir_with_staging(
     core_lib_path: Option<&Path>,
     staging_dir: &Path,
 ) -> PathBuf {
+    let rom_dir: Option<&Path> = rom_path.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        }
+    });
     let mut candidates: Vec<PathBuf> = vec![save_system_dir.to_path_buf()];
-    if let Some(rom_dir) = rom_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        candidates.push(rom_dir.join("bios"));
+    if let Some(dir) = rom_dir {
+        candidates.push(dir.join("bios"));
     }
     candidates.push(PathBuf::from("/run/content/bios"));
-    if let Some(rom_dir) = rom_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        candidates.push(rom_dir.to_path_buf());
+    if let Some(dir) = rom_dir {
+        candidates.push(dir.to_path_buf());
     }
     candidates.push(PathBuf::from("/run/content"));
 
@@ -1523,6 +1532,32 @@ mod tests {
         let scd_dir = resolve_system_dir(CoreId::GenesisPlusGx, &save_sys, &rom_path, None);
         assert_eq!(std::fs::read(scd_dir.join("bios_CD_J.bin")).unwrap(), b"jp");
         assert_eq!(std::fs::read(scd_dir.join("bios_CD_U.bin")).unwrap(), b"us");
+
+        // Relative paths + bare ROM filename must resolve without dangling symlinks
+        let orig_cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&content_dir).unwrap();
+        let rel_save_sys = PathBuf::from("../save/system");
+        let bare_rom = PathBuf::from("game.cue");
+        let bare_resolved =
+            resolve_system_dir(CoreId::GenesisPlusGx, &rel_save_sys, &bare_rom, None);
+        assert_eq!(
+            std::fs::read(bare_resolved.join("bios_CD_J.bin")).unwrap(),
+            b"jp"
+        );
+        assert_eq!(
+            std::fs::read(bare_resolved.join("bios_CD_U.bin")).unwrap(),
+            b"us"
+        );
+        // Bare filename discovers ./bios/syscard3.pce when save/system has no syscard3.pce
+        let empty_save_sys = PathBuf::from("../empty_save/system");
+        std::fs::create_dir_all(&empty_save_sys).unwrap();
+        let bare_pce =
+            resolve_system_dir(CoreId::BeetlePceFast, &empty_save_sys, &bare_rom, None);
+        assert_eq!(
+            std::fs::read(bare_pce.join("syscard3.pce")).unwrap(),
+            b"dir-bios3"
+        );
+        std::env::set_current_dir(&orig_cwd).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
     }

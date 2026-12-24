@@ -123,40 +123,43 @@ def extract_tar(archive: Path, dest: Path, strip_components: int = 1) -> None:
 def apply_patch_fuzz0(src_dir: Path, patch_file: Path) -> None:
     """Apply a unified diff strictly with zero fuzz. Uses `patch` or `git apply`."""
     patch_bin = shutil.which("patch")
+    git_bin = shutil.which("git")
+    patch_abs = patch_file.resolve()
+
     if patch_bin:
-        with patch_file.open("rb") as pf:
-            res = subprocess.run(
-                [patch_bin, "--batch", "-d", str(src_dir), "-p1", "--fuzz=0"],
+        # Dry-run first so a CRLF/LF mismatch never partially modifies src_dir before fallback.
+        with patch_abs.open("rb") as pf:
+            dry = subprocess.run(
+                [patch_bin, "--batch", "--dry-run", "-d", str(src_dir), "-p1", "--fuzz=0"],
                 stdin=pf,
                 capture_output=True,
             )
-            if res.returncode == 0:
-                return
-            # Retry with git apply --ignore-whitespace when upstream files use CRLF (e.g. Windows).
-            git_bin = shutil.which("git")
-            if git_bin:
-                res_git = subprocess.run(
-                    [git_bin, "apply", "--ignore-whitespace", "-p1", str(patch_file.resolve())],
-                    cwd=str(src_dir),
+        if dry.returncode == 0:
+            with patch_abs.open("rb") as pf:
+                res = subprocess.run(
+                    [patch_bin, "--batch", "-d", str(src_dir), "-p1", "--fuzz=0"],
+                    stdin=pf,
                     capture_output=True,
                 )
-                if res_git.returncode == 0:
-                    return
+            if res.returncode == 0:
+                return
             sys.stderr.write(res.stderr.decode(errors="replace"))
             sys.stderr.write(res.stdout.decode(errors="replace"))
             raise RuntimeError(f"patch failed on {src_dir} with {patch_file}")
-    # Fallback (e.g. Windows runners with Git for Windows): git apply
-    git_bin = shutil.which("git")
-    if not git_bin:
-        raise RuntimeError("Neither `patch` nor `git` found in PATH")
-    res = subprocess.run(
-        [git_bin, "apply", "--ignore-whitespace", "-p1", str(patch_file.resolve())],
-        cwd=str(src_dir),
-        capture_output=True,
-    )
-    if res.returncode != 0:
+
+    if git_bin:
+        res = subprocess.run(
+            [git_bin, "apply", "--ignore-whitespace", "-p1", str(patch_abs)],
+            cwd=str(src_dir),
+            capture_output=True,
+        )
+        if res.returncode == 0:
+            return
         sys.stderr.write(res.stderr.decode(errors="replace"))
+        sys.stderr.write(res.stdout.decode(errors="replace"))
         raise RuntimeError(f"git apply failed on {src_dir} with {patch_file}")
+
+    raise RuntimeError(f"Failed applying {patch_file} to {src_dir}")
 
 
 def run_cmd(cmd: list[str], env: dict | None = None) -> None:
