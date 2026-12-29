@@ -1,6 +1,6 @@
 id = "io.gizlet.runtime-rag"
 name = "RAG · Retro Again"
-version = "0.3.0"
+version = "0.3.1"
 kind = "runtime"
 description = "Requires Gizlet OS 0.11.9 or later. Cross-platform native retro game runtime (15 cores: NES, GB/GBC, GBA, SNES, PCE/PCE-CD, WS/WSC, MD/SMS/GG/Sega CD, 32X, Atari 2600, NGP/NGPC, Atari Lynx, Virtual Boy, Game & Watch, MSX/MSX2, PICO-8) built on Rust + raylib + rayui."
 color = "#EBB854"
