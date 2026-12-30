@@ -88,7 +88,7 @@ impl DisplayModeId {
                 DisplayModeId::LightCrt,
                 DisplayModeId::SharpPixel,
             ],
-            CoreId::BsnesMercuryPerformance | CoreId::BeetlePceFast => &[
+            CoreId::Snes9x2010 | CoreId::BeetlePceFast => &[
                 DisplayModeId::Hd2dDynamic,
                 DisplayModeId::Hd2dStatic,
                 DisplayModeId::LightCrt,

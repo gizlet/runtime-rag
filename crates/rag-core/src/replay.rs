@@ -164,7 +164,7 @@ impl ReplayRecorder {
             CoreId::Nestopia => 1,
             CoreId::Gambatte => 2,
             CoreId::Mgba => 3,
-            CoreId::BsnesMercuryPerformance => 4,
+            CoreId::Snes9x2010 => 16,
             CoreId::BeetlePceFast => 5,
             CoreId::BeetleWswan => 6,
             CoreId::GenesisPlusGx => 7,

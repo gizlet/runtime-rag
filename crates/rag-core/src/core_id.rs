@@ -11,8 +11,8 @@ pub enum CoreId {
     Gambatte,
     #[serde(rename = "mgba")]
     Mgba,
-    #[serde(rename = "bsnes_mercury_performance")]
-    BsnesMercuryPerformance,
+    #[serde(rename = "snes9x2010", alias = "bsnes_mercury_performance")]
+    Snes9x2010,
     #[serde(rename = "beetle_pce_fast")]
     BeetlePceFast,
     #[serde(rename = "beetle_wswan")]
@@ -42,7 +42,7 @@ impl CoreId {
         CoreId::Nestopia,
         CoreId::Gambatte,
         CoreId::Mgba,
-        CoreId::BsnesMercuryPerformance,
+        CoreId::Snes9x2010,
         CoreId::BeetlePceFast,
         CoreId::BeetleWswan,
         CoreId::GenesisPlusGx,
@@ -63,7 +63,7 @@ impl CoreId {
             CoreId::Nestopia
                 | CoreId::Gambatte
                 | CoreId::Mgba
-                | CoreId::BsnesMercuryPerformance
+                | CoreId::Snes9x2010
                 | CoreId::BeetlePceFast
                 | CoreId::BeetleWswan
         )
@@ -75,7 +75,7 @@ impl CoreId {
             CoreId::Nestopia => "nestopia",
             CoreId::Gambatte => "gambatte",
             CoreId::Mgba => "mgba",
-            CoreId::BsnesMercuryPerformance => "bsnes_mercury_performance",
+            CoreId::Snes9x2010 => "snes9x2010",
             CoreId::BeetlePceFast => "beetle_pce_fast",
             CoreId::BeetleWswan => "beetle_wswan",
             CoreId::GenesisPlusGx => "genesis_plus_gx",
@@ -96,7 +96,7 @@ impl CoreId {
             CoreId::Nestopia => "NES / FC",
             CoreId::Gambatte => "GB / GBC",
             CoreId::Mgba => "GBA",
-            CoreId::BsnesMercuryPerformance => "SNES / SFC",
+            CoreId::Snes9x2010 => "SNES / SFC",
             CoreId::BeetlePceFast => "PCE / TG-16 / CD",
             CoreId::BeetleWswan => "WS / WSC",
             CoreId::GenesisPlusGx => "MD / SMS / GG / CD",
@@ -117,7 +117,7 @@ impl CoreId {
             CoreId::Nestopia => 4.0 / 3.0,
             CoreId::Gambatte => 160.0 / 144.0,
             CoreId::Mgba => 240.0 / 160.0,
-            CoreId::BsnesMercuryPerformance => 4.0 / 3.0,
+            CoreId::Snes9x2010 => 4.0 / 3.0,
             CoreId::BeetlePceFast => 4.0 / 3.0,
             CoreId::BeetleWswan => 224.0 / 144.0,
             CoreId::GenesisPlusGx => 4.0 / 3.0,
@@ -138,7 +138,7 @@ impl CoreId {
             CoreId::Nestopia => "nestopia_libretro",
             CoreId::Gambatte => "gambatte_libretro",
             CoreId::Mgba => "mgba_libretro",
-            CoreId::BsnesMercuryPerformance => "bsnes_mercury_performance_libretro",
+            CoreId::Snes9x2010 => "snes9x2010_libretro",
             CoreId::BeetlePceFast => "mednafen_pce_fast_libretro",
             CoreId::BeetleWswan => "mednafen_wswan_libretro",
             CoreId::GenesisPlusGx => "genesis_plus_gx_libretro",
@@ -193,7 +193,14 @@ impl CoreId {
             }
             "mgba" | "mgba_libretro" | "mgba_libretro.so" | "mgba_libretro.dylib"
             | "mgba_libretro.dll" | "gba" => Some(CoreId::Mgba),
-            "bsnes_mercury_performance"
+            "snes9x2010"
+            | "snes9x2010_libretro"
+            | "snes9x2010_libretro.so"
+            | "snes9x2010_libretro.dylib"
+            | "snes9x2010_libretro.dll"
+            | "snes9x"
+            | "snes9x-2010"
+            | "bsnes_mercury_performance"
             | "bsnes_mercury_performance_libretro"
             | "bsnes_mercury_performance_libretro.so"
             | "bsnes_mercury_performance_libretro.dylib"
@@ -204,7 +211,7 @@ impl CoreId {
             | "bsnes"
             | "snes"
             | "sfc"
-            | "smc" => Some(CoreId::BsnesMercuryPerformance),
+            | "smc" => Some(CoreId::Snes9x2010),
             "beetle_pce_fast"
             | "beetle-pce-fast"
             | "mednafen_pce_fast"
@@ -342,7 +349,7 @@ impl CoreId {
             "nes" | "fds" | "unf" | "unif" => Some(CoreId::Nestopia),
             "gb" | "gbc" => Some(CoreId::Gambatte),
             "gba" => Some(CoreId::Mgba),
-            "sfc" | "smc" => Some(CoreId::BsnesMercuryPerformance),
+            "sfc" | "smc" => Some(CoreId::Snes9x2010),
             "pce" | "ccd" => Some(CoreId::BeetlePceFast),
             "ws" | "wsc" => Some(CoreId::BeetleWswan),
             "md" | "gen" | "smd" | "bin" | "sms" | "gg" | "sg" | "chd" => {
@@ -374,7 +381,7 @@ impl CoreId {
             CoreId::Nestopia => matches!(ext.as_str(), "nes" | "fds" | "unf" | "unif"),
             CoreId::Gambatte => matches!(ext.as_str(), "gb" | "gbc"),
             CoreId::Mgba => ext == "gba",
-            CoreId::BsnesMercuryPerformance => matches!(ext.as_str(), "sfc" | "smc"),
+            CoreId::Snes9x2010 => matches!(ext.as_str(), "sfc" | "smc"),
             CoreId::BeetlePceFast => matches!(ext.as_str(), "pce" | "cue" | "ccd"),
             CoreId::BeetleWswan => matches!(ext.as_str(), "ws" | "wsc"),
             CoreId::GenesisPlusGx => matches!(
@@ -406,11 +413,18 @@ mod tests {
         assert_eq!(CoreId::parse_alias("nes"), Some(CoreId::Nestopia));
         assert_eq!(CoreId::parse_alias("gambatte_libretro.so"), Some(CoreId::Gambatte));
         assert_eq!(CoreId::parse_alias("gba"), Some(CoreId::Mgba));
-        assert_eq!(CoreId::parse_alias("bsnes"), Some(CoreId::BsnesMercuryPerformance));
-        assert_eq!(CoreId::parse_alias("snes"), Some(CoreId::BsnesMercuryPerformance));
+        assert_eq!(CoreId::parse_alias("snes9x2010"), Some(CoreId::Snes9x2010));
+        assert_eq!(CoreId::parse_alias("snes9x"), Some(CoreId::Snes9x2010));
+        assert_eq!(CoreId::parse_alias("snes9x2010_libretro.so"), Some(CoreId::Snes9x2010));
+        assert_eq!(CoreId::parse_alias("bsnes"), Some(CoreId::Snes9x2010));
+        assert_eq!(CoreId::parse_alias("snes"), Some(CoreId::Snes9x2010));
+        assert_eq!(
+            CoreId::parse_alias("bsnes_mercury_performance"),
+            Some(CoreId::Snes9x2010)
+        );
         assert_eq!(
             CoreId::parse_alias("bsnes_mercury_performance_libretro.so"),
-            Some(CoreId::BsnesMercuryPerformance)
+            Some(CoreId::Snes9x2010)
         );
         assert_eq!(CoreId::parse_alias("pce"), Some(CoreId::BeetlePceFast));
         assert_eq!(CoreId::parse_alias("pce_cd"), Some(CoreId::BeetlePceFast));
@@ -436,7 +450,15 @@ mod tests {
         assert_eq!(CoreId::parse_alias("msx2"), Some(CoreId::Bluemsx));
         assert_eq!(CoreId::parse_alias("fake08"), Some(CoreId::Fake08));
         assert_eq!(CoreId::parse_alias("pico-8"), Some(CoreId::Fake08));
-        assert_eq!(CoreId::parse_alias("snes9x"), None);
+        assert_eq!(CoreId::parse_alias("unknown_core"), None);
+        assert_eq!(
+            serde_json::from_str::<CoreId>("\"bsnes_mercury_performance\"").unwrap(),
+            CoreId::Snes9x2010
+        );
+        assert_eq!(
+            serde_json::to_string(&CoreId::Snes9x2010).unwrap(),
+            "\"snes9x2010\""
+        );
 
         assert_eq!(CoreId::infer_from_path(Path::new("mario.NES")), Some(CoreId::Nestopia));
         assert_eq!(CoreId::infer_from_path(Path::new("zelda.fds")), Some(CoreId::Nestopia));
@@ -444,8 +466,8 @@ mod tests {
         assert_eq!(CoreId::infer_from_path(Path::new("tetris.gb")), Some(CoreId::Gambatte));
         assert_eq!(CoreId::infer_from_path(Path::new("pokemon.gbc")), Some(CoreId::Gambatte));
         assert_eq!(CoreId::infer_from_path(Path::new("minish.gba")), Some(CoreId::Mgba));
-        assert_eq!(CoreId::infer_from_path(Path::new("chrono.sfc")), Some(CoreId::BsnesMercuryPerformance));
-        assert_eq!(CoreId::infer_from_path(Path::new("earthbound.SMC")), Some(CoreId::BsnesMercuryPerformance));
+        assert_eq!(CoreId::infer_from_path(Path::new("chrono.sfc")), Some(CoreId::Snes9x2010));
+        assert_eq!(CoreId::infer_from_path(Path::new("earthbound.SMC")), Some(CoreId::Snes9x2010));
         assert_eq!(CoreId::infer_from_path(Path::new("bonk.pce")), Some(CoreId::BeetlePceFast));
         assert_eq!(CoreId::infer_from_path(Path::new("ys.ccd")), Some(CoreId::BeetlePceFast));
         assert_eq!(CoreId::infer_from_path(Path::new("gunpey.ws")), Some(CoreId::BeetleWswan));
@@ -493,7 +515,7 @@ mod tests {
                 CoreId::Nestopia
                     | CoreId::Gambatte
                     | CoreId::Mgba
-                    | CoreId::BsnesMercuryPerformance
+                    | CoreId::Snes9x2010
                     | CoreId::BeetlePceFast
                     | CoreId::BeetleWswan
             );

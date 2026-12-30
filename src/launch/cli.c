@@ -31,16 +31,21 @@ static const CoreMapping CORE_TABLE[] = {
     {"mgba_libretro.so", "mgba"},
     {"gba", "mgba"},
 
-    {"bsnes_mercury_performance", "bsnes_mercury_performance"},
-    {"bsnes_mercury_performance_libretro", "bsnes_mercury_performance"},
-    {"bsnes_mercury_performance_libretro.so", "bsnes_mercury_performance"},
-    {"bsnes_mercury", "bsnes_mercury_performance"},
-    {"bsnes-mercury", "bsnes_mercury_performance"},
-    {"bsnes-mercury-performance", "bsnes_mercury_performance"},
-    {"bsnes", "bsnes_mercury_performance"},
-    {"snes", "bsnes_mercury_performance"},
-    {"sfc", "bsnes_mercury_performance"},
-    {"smc", "bsnes_mercury_performance"},
+    {"snes9x2010", "snes9x2010"},
+    {"snes9x2010_libretro", "snes9x2010"},
+    {"snes9x2010_libretro.so", "snes9x2010"},
+    {"snes9x", "snes9x2010"},
+    {"snes9x-2010", "snes9x2010"},
+    {"bsnes_mercury_performance", "snes9x2010"},
+    {"bsnes_mercury_performance_libretro", "snes9x2010"},
+    {"bsnes_mercury_performance_libretro.so", "snes9x2010"},
+    {"bsnes_mercury", "snes9x2010"},
+    {"bsnes-mercury", "snes9x2010"},
+    {"bsnes-mercury-performance", "snes9x2010"},
+    {"bsnes", "snes9x2010"},
+    {"snes", "snes9x2010"},
+    {"sfc", "snes9x2010"},
+    {"smc", "snes9x2010"},
 
     {"beetle_pce_fast", "beetle_pce_fast"},
     {"beetle-pce-fast", "beetle_pce_fast"},
@@ -149,8 +154,8 @@ static const ExtMapping EXT_TABLE[] = {
     {".gb", "gambatte"},
     {".gbc", "gambatte"},
     {".gba", "mgba"},
-    {".sfc", "bsnes_mercury_performance"},
-    {".smc", "bsnes_mercury_performance"},
+    {".sfc", "snes9x2010"},
+    {".smc", "snes9x2010"},
     {".pce", "beetle_pce_fast"},
     {".ccd", "beetle_pce_fast"},
     {".ws", "beetle_wswan"},
@@ -245,7 +250,7 @@ const char *resolve_core_name(const char *core_arg, const char *entry_relpath,
         }
         snprintf(err, err_cap,
                  "unknown --core \"%s\"; expected one of: nestopia, gambatte, mgba, "
-                 "bsnes_mercury_performance, beetle_pce_fast, beetle_wswan, genesis_plus_gx, "
+                 "snes9x2010, beetle_pce_fast, beetle_wswan, genesis_plus_gx, "
                  "picodrive, stella2014, mednafen_ngp, handy, mednafen_vb, gw, bluemsx, fake08",
                  core_arg);
         return NULL;
@@ -451,7 +456,7 @@ int parse_cli_args(int argc, const char *const *argv, const EnvConfig *env,
 }
 
 void print_usage(void) {
-    fputs("usage: launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba|bsnes_mercury_performance|beetle_pce_fast|beetle_wswan|genesis_plus_gx|picodrive|stella2014|mednafen_ngp|handy|mednafen_vb|gw|bluemsx|fake08] [rag args...]]\n"
+    fputs("usage: launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- [--core nestopia|gambatte|mgba|snes9x2010|beetle_pce_fast|beetle_wswan|genesis_plus_gx|picodrive|stella2014|mednafen_ngp|handy|mednafen_vb|gw|bluemsx|fake08] [rag args...]]\n"
           "       launch --version | --help\n",
           stderr);
 }

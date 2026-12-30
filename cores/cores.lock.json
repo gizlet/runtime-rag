@@ -39,18 +39,16 @@
       "patch": "cores/patches/mgba-gizlet-layers.patch"
     },
     {
-      "name": "bsnes_mercury_performance",
+      "name": "snes9x2010",
       "system": "SNES / SFC",
-      "version": "094+git20220807-9",
-      "license": "GPL-3.0-or-later",
-      "filename": "libretro-bsnes-mercury_094+git20220807.orig.tar.xz",
-      "strip_components": 1,
+      "version": "1.52.4+gite0696b8c",
+      "license": "Non-commercial",
+      "filename": "snes9x2010-e0696b8c.tar.gz",
       "urls": [
-        "https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/libr/libretro-bsnes-mercury/libretro-bsnes-mercury_094%2Bgit20220807.orig.tar.xz",
-        "https://deb.debian.org/debian/pool/main/libr/libretro-bsnes-mercury/libretro-bsnes-mercury_094%2Bgit20220807.orig.tar.xz"
+        "https://github.com/libretro/snes9x2010/archive/e0696b8c85c9b288b38db15032af46f914a18295.tar.gz"
       ],
-      "sha256": "f74feb020dcda04799cfc08c0ae87ccac8a0b7584714be5615de951aafa8cce4",
-      "patch": "cores/patches/bsnes-mercury-gizlet-layers.patch"
+      "sha256": "41f8dd69e097d48c9f8d61337972961234ab209e3b4ec0587a3b13358ab3adb7",
+      "patch": "cores/patches/snes9x2010-gizlet-layers.patch"
     },
     {
       "name": "beetle_pce_fast",

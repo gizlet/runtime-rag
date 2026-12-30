@@ -162,7 +162,7 @@ run_core_qemu nestopia test.nes
 run_core_qemu gambatte test.gb
 run_core_qemu gambatte test.gbc
 run_core_qemu mgba test.gba
-run_core_qemu bsnes_mercury_performance test.sfc
+run_core_qemu snes9x2010 test.sfc
 run_core_qemu beetle_pce_fast test.pce
 run_core_qemu beetle_pce_fast pce_cd/test.cue
 run_core_qemu beetle_wswan test.ws
@@ -203,7 +203,7 @@ run_core_layers_qemu() {
     echo "QEMU Cortex-A35 HD-2D ok: $core_name -> $rom_name (30 frames)"
 }
 
-run_core_layers_qemu bsnes_mercury_performance test.sfc
+run_core_layers_qemu snes9x2010 test.sfc
 run_core_layers_qemu beetle_pce_fast test.pce
 run_core_layers_qemu beetle_wswan test.ws
 run_core_layers_qemu beetle_wswan test.wsc
@@ -252,6 +252,32 @@ PY
 run_entry sharp-pixel 0 120
 run_entry hd2d-dynamic '[1-9][0-9]*' 1 --mode=hd2d-dynamic
 run_entry sharp-pixel 0 1
+
+step "End-to-end legacy --core bsnes_mercury_performance alias compatibility via bin/launch"
+snes_content=$work/snes_content
+snes_save=$work/snes_save
+mkdir -p "$snes_content/roms" "$snes_save"
+cp "$roms/test.sfc" "$snes_content/roms/test.sfc"
+chmod -R a-w "$snes_content"
+GIZLET_RUNTIME_1="$rt1" \
+    GIZLET_RUNNER_ROOT="$rootfs" \
+    GIZLET_APP_ID="io.test.rag.snes" \
+    GIZLET_INPUT_CONFIG="$input_cfg" \
+    GIZLET_LANG="zh-CN" \
+    "$launch_bin" run --dir="$snes_content" --entry="roms/test.sfc" --save="$snes_save" \
+    -- --core bsnes_mercury_performance --headless --max-frames 30 --no-auto-resume --verbose \
+    > "$work/e2e-snes.log" 2>&1 || {
+        cat "$work/e2e-snes.log" >&2
+        fail "legacy --core bsnes_mercury_performance alias failed via bin/launch"
+    }
+grep -Fq "Content ran for 30 frames" "$work/e2e-snes.log" || {
+    cat "$work/e2e-snes.log" >&2
+    fail "legacy --core bsnes_mercury_performance did not run 30 frames"
+}
+grep -Fq '"core": "snes9x2010"' "$snes_save/meta.json" || {
+    cat "$snes_save/meta.json" >&2
+    fail "expected meta.json core to normalize to snes9x2010"
+}
 
 step "Verify PipeWire environment variables and optional /run/pipewire ro bind mount"
 probe_root=$work/probe_root

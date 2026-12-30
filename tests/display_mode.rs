@@ -70,18 +70,18 @@ fn session_mode_survives_menu_saves_but_never_replaces_the_saved_preference() {
 }
 
 #[test]
-#[ignore = "scripts/ci-desktop.sh supplies the native bsnes-mercury library"]
+#[ignore = "scripts/ci-desktop.sh supplies the native snes9x2010 library"]
 fn snes_mode1_crossing_bg_priorities_never_invert() {
     let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let core = CoreId::BsnesMercuryPerformance;
+    let core = CoreId::Snes9x2010;
     let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
     let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
     let save = fixtures.join("save/snes-priority");
     fs::create_dir_all(&save).unwrap();
 
-    // Synthetic 32 KiB LoROM: Mode 1 with BG1 prio 6 (green) vs BG2 prio 8 (red) at col 2,
-    // and BG1 prio 9 (green) vs BG2 prio 5 (red) at col 6 (tile row 4, visible row y=31).
-    let mut rom = vec![0u8; 0x8000];
+    // Synthetic 128 KiB LoROM (valid header size exponent 0x07): Mode 1 with BG1 prio 11 (green) vs
+    // BG2 prio 14 (red) at col 2, and BG1 prio 15 (green) vs BG2 prio 10 (red) at col 6 (tile row 4, visible row y=31).
+    let mut rom = vec![0u8; 0x20000];
     let code: &[u8] = &[
         0x78, 0x18, 0xFB, 0xE2, 0x20, 0xC2, 0x10,
         0xA9, 0x80, 0x8D, 0x00, 0x21, // force blank
@@ -124,7 +124,7 @@ fn snes_mode1_crossing_bg_priorities_never_invert() {
     rom[..code.len()].copy_from_slice(code);
     rom[0x7FC0..0x7FD5].copy_from_slice(b"GIZLET PRIO CROSS    ");
     rom[0x7FD5] = 0x20;
-    rom[0x7FD7] = 0x05;
+    rom[0x7FD7] = 0x07;
     let check: u16 = rom.iter().fold(0x1FEu16, |acc, &b| acc.wrapping_add(u16::from(b)));
     rom[0x7FDC..0x7FDE].copy_from_slice(&(check ^ 0xFFFF).to_le_bytes());
     rom[0x7FDE..0x7FE0].copy_from_slice(&check.to_le_bytes());
@@ -165,20 +165,20 @@ fn snes_mode1_crossing_bg_priorities_never_invert() {
 }
 
 #[test]
-#[ignore = "scripts/ci-desktop.sh supplies the native bsnes-mercury library"]
+#[ignore = "scripts/ci-desktop.sh supplies the native snes9x2010 library"]
 fn snes_mode1_mixed_bg3_hud_and_bg_near_mid_layers() {
     let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let core = CoreId::BsnesMercuryPerformance;
+    let core = CoreId::Snes9x2010;
     let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
     let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
     let save = fixtures.join("save/snes-bg3-hud");
     fs::create_dir_all(&save).unwrap();
 
-    // Synthetic 32 KiB LoROM: Mode 1 with bg3_priority=1 ($2105 = $09):
-    // - BG3 has both p=10 HUD tile (col 2, row 1, white) and p=1 cloud tile (col 10, row 4, yellow).
-    // - OBJ #0 (p=9, cyan) overlaps the BG3 HUD + BG1 p=5 (green) at (col 2, row 1).
-    // - BG1 p=8 (green) overlaps BG2 p=4 (red) at (col 4, row 4): BG1 -> BG_NEAR, BG2 -> BG_MID.
-    let mut rom = vec![0u8; 0x8000];
+    // Synthetic 128 KiB LoROM: Mode 1 with bg3_priority=1 ($2105 = $09):
+    // - BG3 has both p=17 HUD tile (col 2, row 1, white) and p=3 cloud tile (col 10, row 4, yellow).
+    // - OBJ #0 (p=16, cyan) overlaps the BG3 HUD + BG1 p=11 (green) at (col 2, row 1).
+    // - BG1 p=15 (green) overlaps BG2 p=10 (red) at (col 4, row 4): BG1 -> BG_NEAR, BG2 -> BG_MID.
+    let mut rom = vec![0u8; 0x20000];
     let mut code: Vec<u8> = vec![
         0x78, 0x18, 0xFB, 0xE2, 0x20, 0xC2, 0x10,
         0xA9, 0x80, 0x8D, 0x00, 0x21, // INIDISP = force blank
@@ -242,7 +242,7 @@ fn snes_mode1_mixed_bg3_hud_and_bg_near_mid_layers() {
     rom[..code.len()].copy_from_slice(&code);
     rom[0x7FC0..0x7FD5].copy_from_slice(b"GIZLET BG3 HUD TEST  ");
     rom[0x7FD5] = 0x20;
-    rom[0x7FD7] = 0x05;
+    rom[0x7FD7] = 0x07;
     let check: u16 = rom.iter().fold(0x1FEu16, |acc, &b| acc.wrapping_add(u16::from(b)));
     rom[0x7FDC..0x7FDE].copy_from_slice(&(check ^ 0xFFFF).to_le_bytes());
     rom[0x7FDE..0x7FE0].copy_from_slice(&check.to_le_bytes());
@@ -292,6 +292,101 @@ fn snes_mode1_mixed_bg3_hud_and_bg_near_mid_layers() {
 
     let mid = px_of(LayerKind::BgMid, 36, 34);
     assert!(mid[0] > 200 && mid[1] < 20 && mid[2] < 20 && mid[3] == 255, "expected red BG2 preserved in BgMid behind BgNear, got {mid:?}");
+
+    // Switching back to SharpPixel must stop the core from emitting layer callbacks.
+    let prev_layer_seq = session.layers.frame_seq;
+    session.set_display_mode(DisplayModeId::SharpPixel);
+    for _ in 0..2 {
+        session.step_display_tick(1.0 / f64::from(session.fps()), 0, 1.0);
+    }
+    assert_eq!(
+        session.layers.frame_seq, prev_layer_seq,
+        "switching to sharp-pixel must stop core layer callbacks"
+    );
+}
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native snes9x2010 library"]
+fn snes_mode7_and_color_math_fallback_cleanly_to_2d() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::Snes9x2010;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+
+    // 1) Mode 7 frame must cleanly trigger fallback_2d = true while still rendering 2D video.
+    let make_rom = |title: &[u8; 21], code: &[u8]| -> Vec<u8> {
+        let mut rom = vec![0u8; 0x20000];
+        rom[..code.len()].copy_from_slice(code);
+        rom[0x7FC0..0x7FD5].copy_from_slice(title);
+        rom[0x7FD5] = 0x20;
+        rom[0x7FD7] = 0x07;
+        let check: u16 = rom.iter().fold(0x1FEu16, |acc, &b| acc.wrapping_add(u16::from(b)));
+        rom[0x7FDC..0x7FDE].copy_from_slice(&(check ^ 0xFFFF).to_le_bytes());
+        rom[0x7FDE..0x7FE0].copy_from_slice(&check.to_le_bytes());
+        rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
+        rom
+    };
+
+    let m7_code: &[u8] = &[
+        0x78, 0x18, 0xFB, 0xE2, 0x20, 0xC2, 0x10,
+        0xA9, 0x80, 0x8D, 0x00, 0x21, // INIDISP = force blank
+        0xA9, 0x07, 0x8D, 0x05, 0x21, // BGMODE = Mode 7
+        0xA9, 0x01, 0x8D, 0x2C, 0x21, // TM = BG1
+        0xA9, 0x0F, 0x8D, 0x00, 0x21, // INIDISP = full brightness
+        0x80, 0xFE,
+    ];
+    let m7_path = fixtures.join("roms/snes-mode7-fb.sfc");
+    fs::write(&m7_path, make_rom(b"GIZLET MODE7 FALLBACK", m7_code)).unwrap();
+    let save1 = fixtures.join("save/snes-mode7-fb");
+    fs::create_dir_all(&save1).unwrap();
+    let mut sess1 = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&m7_path, Some(core)).unwrap(),
+        save1,
+        false,
+        true,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        sess1.step_display_tick(1.0 / f64::from(sess1.fps()), 0, 1.0);
+    }
+    assert!(sess1.layers.fallback_2d, "Mode 7 frame must fall back cleanly to 2D");
+    assert_eq!((sess1.video.width, sess1.video.height), (256, 224));
+    drop(sess1);
+
+    // 2) Active fixed-color math (CGADSUB halve + non-zero COLDATA) must fall back to 2D.
+    let cm_code: &[u8] = &[
+        0x78, 0x18, 0xFB, 0xE2, 0x20, 0xC2, 0x10,
+        0xA9, 0x80, 0x8D, 0x00, 0x21, // INIDISP = force blank
+        0xA9, 0x01, 0x8D, 0x05, 0x21, // BGMODE = Mode 1
+        0xA9, 0x01, 0x8D, 0x2C, 0x21, // TM = BG1
+        0xA9, 0x00, 0x8D, 0x30, 0x21, // CGWSEL = fixed color math everywhere
+        0xA9, 0x61, 0x8D, 0x31, 0x21, // CGADSUB = add + halve on BG1 & backdrop
+        0xA9, 0xEF, 0x8D, 0x32, 0x21, // COLDATA = non-zero R/G/B fixed color
+        0xA9, 0x0F, 0x8D, 0x00, 0x21, // INIDISP = full brightness
+        0x80, 0xFE,
+    ];
+    let cm_path = fixtures.join("roms/snes-colormath-fb.sfc");
+    fs::write(&cm_path, make_rom(b"GIZLET MATH FALLBACK ", cm_code)).unwrap();
+    let save2 = fixtures.join("save/snes-colormath-fb");
+    fs::create_dir_all(&save2).unwrap();
+    let mut sess2 = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&cm_path, Some(core)).unwrap(),
+        save2,
+        false,
+        true,
+        Some(DisplayModeId::Hd2dDynamic),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        sess2.step_display_tick(1.0 / f64::from(sess2.fps()), 0, 1.0);
+    }
+    assert!(sess2.layers.fallback_2d, "active color math must fall back cleanly to 2D");
+    assert_eq!((sess2.video.width, sess2.video.height), (256, 224));
 }
 
 #[test]

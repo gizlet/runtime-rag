@@ -48,12 +48,12 @@ def gba() -> bytes:
 
 
 def snes() -> bytes:
-    # 32 KiB LoROM with header at $7FC0 and reset vector at $8000.
-    rom = bytearray(0x8000)
+    # 128 KiB LoROM (minimum valid SNES header size exponent 0x07) with header at $7FC0.
+    rom = bytearray(0x20000)
     rom[0:3] = bytes([0x78, 0x80, 0xFE])  # sei; bra -2
     rom[0x7FC0:0x7FD5] = b"GIZLET TEST".ljust(21)
     rom[0x7FD5] = 0x20  # LoROM, slow
-    rom[0x7FD7] = 0x05  # 32 KiB
+    rom[0x7FD7] = 0x07  # 128 KiB (1 KiB << 7)
     check = (sum(rom) + 0x1FE) & 0xFFFF
     rom[0x7FDC:0x7FDE] = (check ^ 0xFFFF).to_bytes(2, "little")
     rom[0x7FDE:0x7FE0] = check.to_bytes(2, "little")
