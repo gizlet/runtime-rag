@@ -16,10 +16,13 @@ use rag_core::{
     R2Action,
 };
 use rag_render::{mode_short_label, view_preset_label, RenderParams, StageRenderer};
-use rag_ui::{apply_overlay_msg, rag_theme, HudTimeline, OverlayView, PowerLease, RagControls, UiStrings};
+use rag_ui::{
+    apply_overlay_msg, rag_theme, HudTimeline, OverlayMsg, OverlayView, PowerLease, RagControls,
+    UiStrings,
+};
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
-use rayui::platform::fonts::Fonts;
+use rayui::platform::fonts::{Fonts, Weight};
 #[cfg(target_os = "emscripten")]
 use std::collections::VecDeque;
 use std::ffi::{c_void, CString};
@@ -1121,7 +1124,9 @@ impl RagApp {
             {
                 // 24-buffer render batch prevents Panfrost VBO sync stalls on Gizlet OS
                 // and lets HD-2D multi-pass flushes run smoothly.
-                let mut b = Box::new(ffi::rlLoadRenderBatch(24, 4096));
+                // Use `rayui::paint::load_render_batch` so every VAO binds `vertexNormal` (loc 2),
+                // which `rayui`'s analytical SDF UI shader relies on for per-shape parameters.
+                let mut b = Box::new(rayui::paint::load_render_batch(24, 4096));
                 ffi::rlSetRenderBatchActive(b.as_mut());
                 Some(b)
             }
@@ -1187,6 +1192,12 @@ impl RagApp {
                 batch,
             },
         })
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>, now: f64) {
+        let text = msg.into();
+        self.painter.prewarm_text(&text, 17.0, Weight::Bold);
+        self.timeline.show_toast(text, now);
     }
 
     fn frame(&mut self) -> bool {
@@ -1263,7 +1274,7 @@ impl RagApp {
         }
         if hk.open_rewind && self.session.mode == PlayMode::Live {
             if !self.session.enter_rewind() {
-                self.timeline.show_toast(
+                self.show_toast(
                     if self.strings.zh { "回溯缓冲尚未积累历史帧" } else { "Rewind buffer empty" },
                     now,
                 );
@@ -1271,7 +1282,7 @@ impl RagApp {
         }
         if hk.start_replay && self.session.mode == PlayMode::Live {
             if !self.session.start_highlight_replay(15, 0.5) {
-                self.timeline.show_toast(
+                self.show_toast(
                     if self.strings.zh { "尚无足够回放记录" } else { "Not enough replay history" },
                     now,
                 );
@@ -1283,8 +1294,7 @@ impl RagApp {
         if hk.cycle_display && self.session.mode == PlayMode::Live {
             let next = self.session.display_mode().cycle_next(self.session.core_id);
             self.session.set_display_mode(next);
-            self.timeline
-                .show_toast(mode_short_label(next, self.strings.zh), now);
+            self.show_toast(mode_short_label(next, self.strings.zh), now);
         }
         // Unified 3D camera angle cycling (R3 / desktop F9) across all cores,
         // keeping all original game buttons (including L1/R1/Select/Start) 100% untouched.
@@ -1296,14 +1306,15 @@ impl RagApp {
             self.session.config.hd2d_view = next_v;
             let _ = self.session.store.save_config(&self.session.config);
             let label = view_preset_label(next_v, self.strings.zh);
-            self.timeline.show_toast(
+            self.show_toast(
                 if self.strings.zh { format!("视角：{label}") } else { format!("View: {label}") },
                 now,
             );
         }
         if hk.quick_save {
             if self.session.save_slot(1).is_ok() {
-                self.timeline.show_toast(
+                self.painter.images.clear();
+                self.show_toast(
                     if self.strings.zh { "已保存到槽位 1" } else { "Saved to Slot 1" },
                     now,
                 );
@@ -1311,7 +1322,7 @@ impl RagApp {
         }
         if hk.quick_load {
             if self.session.load_slot(1).is_ok() {
-                self.timeline.show_toast(
+                self.show_toast(
                     if self.strings.zh { "已读取槽位 1" } else { "Loaded Slot 1" },
                     now,
                 );
@@ -1319,7 +1330,7 @@ impl RagApp {
         }
         if hk.take_screenshot {
             if let Ok(p) = self.session.export_screenshot() {
-                self.timeline.show_toast(
+                self.show_toast(
                     format!("PNG: {}", p.file_name().unwrap_or_default().to_string_lossy()),
                     now,
                 );
@@ -1386,7 +1397,7 @@ impl RagApp {
             PlayMode::Replay => {
                 if self.controls.pressed(GButton::A) {
                     self.session.takeover_replay();
-                    self.timeline.show_toast(
+                    self.show_toast(
                         if self.strings.zh { "已接管当前帧续打！" } else { "Took over live play!" },
                         now,
                     );
@@ -1424,12 +1435,20 @@ impl RagApp {
 
         // Pre-pass GPU texture uploads BEFORE BeginDrawing() (keeps Mali-G31 single render pass).
         let t_up_start = Instant::now();
-        self.stage.upload(
+        let active_mode = self.session.display_mode();
+        if active_mode.is_hd2d() && !self.stage.hd2d_shader_ready() {
+            self.session.ensure_video_synced();
+        }
+        if !self.stage.upload(
             &self.session.video,
             &self.session.layers,
             self.session.core_id,
-            self.session.display_mode(),
-        );
+            active_mode,
+        ) && active_mode.is_hd2d()
+        {
+            self.session.ensure_video_synced();
+            self.stage.upload_l1_video(&self.session.video, active_mode);
+        }
         if self.session.mode == PlayMode::RewindScrub {
             self.timeline
                 .prepare_rewind(&self.session.rewind, self.session.scrub_index);
@@ -1498,9 +1517,10 @@ impl RagApp {
                 active_speed,
                 replay_progress,
                 self.stage.last_viewport,
-                now,
             );
         }
+        // Always draw floating toast notifications on top of both live gameplay and the L2 pause drawer.
+        self.timeline.draw_toast(&mut self.painter, now);
 
         // Capture rendered framebuffer to PNG if requested at `--max-frames`.
         let reached_max = self
@@ -1540,10 +1560,14 @@ impl RagApp {
         );
 
         for msg in overlay_msgs {
+            let is_save_slot = matches!(msg, OverlayMsg::SaveSlot(_));
             if let Some(toast) =
                 apply_overlay_msg(msg, &mut self.session, &self.strings, &mut self.want_quit)
             {
-                self.timeline.show_toast(toast, now);
+                if is_save_slot {
+                    self.painter.images.clear();
+                }
+                self.show_toast(toast, now);
             }
         }
 

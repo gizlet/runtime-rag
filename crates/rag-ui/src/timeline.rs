@@ -100,6 +100,10 @@ impl HudTimeline {
         self.toast_until = now + 2.4;
     }
 
+    pub fn has_active_toast(&self, now: f64) -> bool {
+        !self.toast_text.is_empty() && now < self.toast_until
+    }
+
     /// Upload the 7 visible thumbnails + selected frame preview ahead of `BeginDrawing()`.
     pub fn prepare_rewind(&mut self, rewind: &RewindBuffer, cursor: usize) {
         if rewind.is_empty() {
@@ -130,7 +134,9 @@ impl HudTimeline {
         }
     }
 
-    /// Draw active HUD overlays (Rewind Timeline, Replay bar, Bullet/FF pills, exit ring, toast).
+    /// Draw active HUD overlays (Rewind Timeline, Replay bar, Bullet/FF pills).
+    /// Call [`Self::draw_toast`] separately after both overlay and timeline branches so
+    /// toast notifications remain visible even while the L2 pause menu is open.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -143,7 +149,6 @@ impl HudTimeline {
         active_speed: f32,
         replay_progress: Option<(f32, f32)>,
         viewport: ffi::Rectangle,
-        now: f64,
     ) {
         let brass = rgb(0xEBB854);
         let cyan = rgb(0x56C9E8);
@@ -309,16 +314,24 @@ impl HudTimeline {
             }
         }
 
-        // 4. Floating Toast Notification
-        if !self.toast_text.is_empty() && now < self.toast_until {
-            let fade = ((self.toast_until - now) / 0.35).clamp(0.0, 1.0) as f32;
-            let tw = p.measure(&self.toast_text, 17.0, Weight::Bold) + 34.0;
-            let tx = (p.w - tw) * 0.5;
-            let ty = 22.0;
+    }
+
+    /// Draw the floating toast notification above both live gameplay and the L2 pause drawer.
+    pub fn draw_toast(&self, p: &mut Painter, now: f64) {
+        if !self.has_active_toast(now) {
+            return;
+        }
+        let brass = rgb(0xEBB854);
+        let text_hi = rgb(0xEAEDF5);
+        let fade = ((self.toast_until - now) / 0.35).clamp(0.0, 1.0) as f32;
+        let tw = p.measure(&self.toast_text, 17.0, Weight::Bold) + 34.0;
+        let tx = (p.w - tw) * 0.5;
+        let ty = 22.0;
+        p.draw_pass(|p| {
             p.rect(tx, ty, tw, 36.0, 18.0, alpha(rgb(0x141822), 0.92 * fade));
             p.outline(tx, ty, tw, 36.0, 18.0, 1.4, alpha(brass, 0.7 * fade));
-            p.text_center(&self.toast_text, tx + tw * 0.5, ty + 18.0, 17.0, Weight::Bold, alpha(text_dim, 0.0 + fade));
-        }
+            p.text_center(&self.toast_text, tx + tw * 0.5, ty + 18.0, 17.0, Weight::Bold, alpha(text_hi, fade));
+        });
     }
 }
 
@@ -328,5 +341,24 @@ impl Drop for HudTimeline {
         for t in &mut self.strip {
             t.unload();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_tracks_active_window_and_overwrites_cleanly() {
+        let mut hud = HudTimeline::new();
+        assert!(!hud.has_active_toast(1.0));
+
+        hud.show_toast("Saved to Slot 1", 10.0);
+        assert!(hud.has_active_toast(10.0));
+        assert!(hud.has_active_toast(12.39));
+        assert!(!hud.has_active_toast(12.4));
+
+        hud.show_toast("", 11.0);
+        assert!(!hud.has_active_toast(11.0));
     }
 }

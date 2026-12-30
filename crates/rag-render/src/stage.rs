@@ -310,6 +310,7 @@ impl TexSlot {
         meta: Option<(u64, ActiveBands, bool)>,
     ) {
         if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
+            self.active_bands = ActiveBands::default();
             return;
         }
         let (fp, bands, check_uniform) = match meta {
@@ -501,10 +502,42 @@ impl StageRenderer {
         }
     }
 
+    /// Whether the HD-2D layered shader compiled successfully on the active GL context.
+    pub fn hd2d_shader_ready(&self) -> bool {
+        self.shaders.hd2d.id != 0
+    }
+
+    fn has_drawable_hd2d_layer(&self, layers: &LayerFrame) -> bool {
+        has_drawable_layer_slots(&self.layer_slots, layers.slices.len())
+    }
+
+    /// Upload the 2D `VideoFrame` into `self.cur_frame` for L1 rendering or HD-2D fallback.
+    pub fn upload_l1_video(&mut self, video: &VideoFrame, mode: DisplayModeId) {
+        // SharpPixel & LightCrt sample through hardware bilinear (anti-shimmer sharp-bilinear
+        // and curved scanlines); LCD dot-matrix shaders keep crisp point sampling.
+        let bilinear = matches!(
+            mode,
+            DisplayModeId::SharpPixel | DisplayModeId::LightCrt
+        ) || mode.is_hd2d();
+        if video.frame_seq != self.last_video_seq && video.width > 0 && video.height > 0 {
+            self.cur_frame
+                .upload_with_meta(video.width, video.height, &video.rgba, bilinear, None);
+            self.last_video_seq = video.frame_seq;
+        } else if self.cur_frame.is_ready() {
+            self.cur_frame.set_bilinear(bilinear);
+        }
+    }
+
     /// Upload only the textures actually needed by the active render path (`L1` vs `L2 HD-2D`).
-    /// Call before `BeginDrawing()` so Panfrost never splits render passes mid-frame.
-    pub fn upload(&mut self, video: &VideoFrame, layers: &LayerFrame, core: CoreId, mode: DisplayModeId) {
-        let want_hd2d = mode.is_hd2d() && !layers.fallback_2d && !layers.slices.is_empty();
+    /// Returns `true` when HD-2D has at least one drawable layer ready; returns `false` when
+    /// rendering will use L1 (including fallback when the HD-2D shader is unavailable or all
+    /// slices are empty/unready). Call before `BeginDrawing()` so Panfrost never splits render
+    /// passes mid-frame.
+    pub fn upload(&mut self, video: &VideoFrame, layers: &LayerFrame, core: CoreId, mode: DisplayModeId) -> bool {
+        let want_hd2d = mode.is_hd2d()
+            && !layers.fallback_2d
+            && !layers.slices.is_empty()
+            && self.shaders.hd2d.id != 0;
         if want_hd2d {
             if layers.frame_seq != self.last_layer_seq {
                 for (i, slice) in layers.slices.iter().take(MAX_LAYERS).enumerate() {
@@ -549,21 +582,12 @@ impl StageRenderer {
                 }
                 self.last_layer_seq = layers.frame_seq;
             }
-        } else {
-            // SharpPixel & LightCrt sample through hardware bilinear (anti-shimmer sharp-bilinear
-            // and curved scanlines); LCD dot-matrix shaders keep crisp point sampling.
-            let bilinear = matches!(
-                mode,
-                DisplayModeId::SharpPixel | DisplayModeId::LightCrt
-            ) || mode.is_hd2d();
-            if video.frame_seq != self.last_video_seq && video.width > 0 && video.height > 0 {
-                self.cur_frame
-                    .upload_with_meta(video.width, video.height, &video.rgba, bilinear, None);
-                self.last_video_seq = video.frame_seq;
-            } else if self.cur_frame.is_ready() {
-                self.cur_frame.set_bilinear(bilinear);
+            if self.has_drawable_hd2d_layer(layers) {
+                return true;
             }
         }
+        self.upload_l1_video(video, mode);
+        false
     }
 
     /// Compute the centered aspect-correct destination rectangle inside the screen.
@@ -701,10 +725,12 @@ impl StageRenderer {
 
         self.update_camera_and_light(params);
 
-        let can_hd2d = params.mode.is_hd2d()
-            && !layers.fallback_2d
-            && !layers.slices.is_empty()
-            && self.shaders.hd2d.id != 0;
+        let can_hd2d = can_render_hd2d(
+            params.mode,
+            layers,
+            self.shaders.hd2d.id != 0,
+            &self.layer_slots,
+        );
 
         let target_blend = if can_hd2d { 1.0 } else { 0.0 };
         self.hd2d_blend += (target_blend - self.hd2d_blend) * (params.dt * 12.0).clamp(0.15, 1.0);
@@ -1340,6 +1366,26 @@ unsafe fn set_vec4(sh: ffi::Shader, loc: i32, v: [f32; 4]) {
     }
 }
 
+fn has_drawable_layer_slots(slots: &[TexSlot; MAX_LAYERS], slice_count: usize) -> bool {
+    slots
+        .iter()
+        .take(slice_count.min(MAX_LAYERS))
+        .any(|slot| slot.is_ready() && !slot.active_bands.is_empty())
+}
+
+fn can_render_hd2d(
+    mode: DisplayModeId,
+    layers: &LayerFrame,
+    hd2d_shader_ready: bool,
+    slots: &[TexSlot; MAX_LAYERS],
+) -> bool {
+    mode.is_hd2d()
+        && !layers.fallback_2d
+        && !layers.slices.is_empty()
+        && hd2d_shader_ready
+        && has_drawable_layer_slots(slots, layers.slices.len())
+}
+
 impl Drop for StageRenderer {
     fn drop(&mut self) {
         self.cur_frame.unload();
@@ -1452,5 +1498,29 @@ mod tests {
         assert!((res.5 - 0.9).abs() < 1e-5);
         // Y trimmed 0.2 out of 2.0 on bottom -> v_bot becomes 0.9
         assert!((res.7 - 0.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn can_render_hd2d_requires_shader_and_at_least_one_drawable_layer() {
+        let mut slots: [TexSlot; MAX_LAYERS] = std::array::from_fn(|_| TexSlot::default());
+        let layers = LayerFrame {
+            slices: vec![mk_slice(LayerKind::BgMid, true)],
+            fallback_2d: false,
+            frame_seq: 1,
+        };
+
+        // Unready texture or empty active_bands must fall back to L1 instead of blank clear.
+        assert!(!can_render_hd2d(DisplayModeId::Hd2dDynamic, &layers, true, &slots));
+
+        slots[0].tex[0].id = 7;
+        assert!(!can_render_hd2d(DisplayModeId::Hd2dDynamic, &layers, true, &slots));
+
+        slots[0].active_bands = ActiveBands::full(16);
+        assert!(can_render_hd2d(DisplayModeId::Hd2dDynamic, &layers, true, &slots));
+        assert!(!can_render_hd2d(DisplayModeId::Hd2dDynamic, &layers, false, &slots));
+        assert!(!can_render_hd2d(DisplayModeId::SharpPixel, &layers, true, &slots));
+
+        let fallback = LayerFrame { fallback_2d: true, ..layers };
+        assert!(!can_render_hd2d(DisplayModeId::Hd2dDynamic, &fallback, true, &slots));
     }
 }
