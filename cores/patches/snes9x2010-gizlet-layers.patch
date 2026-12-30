@@ -616,6 +616,18 @@
  #if defined(HAVE_THREADS)
  	if (IPPU.RenderThisFrame)
  		S9xRenderFrameBegin();
+--- a/src/port.h	2026-12-31 06:23:21
++++ b/src/port.h	2026-12-31 07:42:20
+@@ -198,7 +198,9 @@
+ #endif
+ 
+ #ifdef _MSC_VER
++#if _MSC_VER < 1900
+ #define snprintf _snprintf
++#endif
+ #define strcasecmp _stricmp
+ #define strncasecmp _strnicmp
+ #elif defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__)
 --- a/src/ppu.c	2026-12-31 06:23:21
 +++ b/src/ppu.c	2026-12-31 07:21:48
 @@ -207,6 +207,17 @@

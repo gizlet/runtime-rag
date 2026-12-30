@@ -300,7 +300,6 @@ if(SNES9X2010_SRC_DIR AND EXISTS "${SNES9X2010_SRC_DIR}/libretro/libretro.c")
             _WINDOWS
             _USRDLL
             FRONTEND_SUPPORTS_RGB565
-            CORRECT_VRAM_READS
         )
         target_compile_options(snes9x2010_libretro PRIVATE
             /O2 /utf-8 /wd4018 /wd4146 /wd4244 /wd4267 /wd4996
