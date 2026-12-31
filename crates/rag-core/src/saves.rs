@@ -261,10 +261,52 @@ impl WswanRotation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AspectMode {
+    /// Core-reported native display aspect ratio (letterboxed / pillarboxed, centered).
+    #[default]
+    Native,
+    /// Classic 4:3 frame (eliminates FC/SFC side black bars on 4:3 handheld displays).
+    #[serde(rename = "4:3", alias = "4x3", alias = "4-3", alias = "four-three")]
+    Ratio4x3,
+    /// Stretch edge-to-edge to fill the entire display.
+    Full,
+    /// Largest pixel-exact integer multiple fitting inside the display (PAR-quantized for
+    /// anamorphic hi-res / interlace / Atari 2600 frames; falls back safely when < 1×).
+    Integer,
+}
+
+impl AspectMode {
+    pub const ALL: [AspectMode; 4] = [
+        AspectMode::Native,
+        AspectMode::Ratio4x3,
+        AspectMode::Full,
+        AspectMode::Integer,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AspectMode::Native => "native",
+            AspectMode::Ratio4x3 => "4:3",
+            AspectMode::Full => "full",
+            AspectMode::Integer => "integer",
+        }
+    }
+
+    pub fn cycle(self, dir: i8) -> Self {
+        let i = Self::ALL.iter().position(|&v| v == self).unwrap_or(0);
+        let n = Self::ALL.len();
+        let next = if dir < 0 { (i + n - 1) % n } else { (i + 1) % n };
+        Self::ALL[next]
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RagConfig {
     pub display_mode: DisplayModeId,
+    pub aspect_mode: AspectMode,
     pub hd2d_depth: f32,
     pub hd2d_view: Hd2dViewPreset,
     pub gb_palette: GbPaletteId,
@@ -284,6 +326,7 @@ impl Default for RagConfig {
     fn default() -> Self {
         Self {
             display_mode: DisplayModeId::Hd2dDynamic,
+            aspect_mode: AspectMode::Native,
             hd2d_depth: 1.6,
             hd2d_view: Hd2dViewPreset::Auto,
             gb_palette: GbPaletteId::DmgGreen,
@@ -643,7 +686,29 @@ mod tests {
 
         let legacy: RagConfig = serde_json::from_str(r#"{"volume":0.75}"#).unwrap();
         assert_eq!(legacy.wswan_rotation, WswanRotation::Manual);
+        assert_eq!(legacy.aspect_mode, AspectMode::Native);
         assert!((legacy.volume - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn aspect_mode_cycles_and_roundtrips_with_aliases() {
+        assert_eq!(AspectMode::Native.cycle(1), AspectMode::Ratio4x3);
+        assert_eq!(AspectMode::Ratio4x3.cycle(1), AspectMode::Full);
+        assert_eq!(AspectMode::Full.cycle(1), AspectMode::Integer);
+        assert_eq!(AspectMode::Integer.cycle(1), AspectMode::Native);
+        assert_eq!(AspectMode::Native.cycle(-1), AspectMode::Integer);
+        assert_eq!(AspectMode::Ratio4x3.cycle(-1), AspectMode::Native);
+
+        for mode in AspectMode::ALL {
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(json, format!("\"{}\"", mode.as_str()));
+            let parsed: AspectMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, mode);
+        }
+        for alias in [r#""4:3""#, r#""4x3""#, r#""4-3""#, r#""four-three""#] {
+            let parsed: AspectMode = serde_json::from_str(alias).unwrap();
+            assert_eq!(parsed, AspectMode::Ratio4x3);
+        }
     }
 
     #[test]

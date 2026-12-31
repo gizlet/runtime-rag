@@ -11,7 +11,9 @@ use rag_core::{
     CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action, SlotInfo,
     WswanRotation,
 };
-use rag_render::{mode_desc_label, mode_short_label, view_preset_label};
+use rag_render::{
+    aspect_mode_desc, aspect_mode_label, mode_desc_label, mode_short_label, view_preset_label,
+};
 use rayui::element::{Align, Element, Justify, Size, Trailing, Widget};
 use rayui::geom::{Insets, Rect};
 use rayui::icons::Icon;
@@ -66,6 +68,7 @@ pub enum OverlayMsg {
     SaveSlot(usize),
     LoadSlot(usize),
     CycleDisplayMode(i8),
+    CycleAspectMode(i8),
     AdjustDepth(i8),
     SetDepth(f32),
     CycleViewPreset(i8),
@@ -317,6 +320,8 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
     let cfg = &session.config;
     let mode_label = mode_short_label(session.display_mode(), s.zh);
     let mode_desc = mode_desc_label(session.display_mode(), s.zh);
+    let aspect_label = aspect_mode_label(cfg.aspect_mode, s.zh);
+    let aspect_desc = aspect_mode_desc(cfg.aspect_mode, s.zh);
     let depth_norm = (cfg.hd2d_depth / 1.6).clamp(0.0, 1.0);
     let depth_label = format!("{:.1}×", cfg.hd2d_depth);
     let view_label = view_preset_label(cfg.hd2d_view, s.zh);
@@ -327,14 +332,23 @@ fn build_visuals_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ov
         _ => if s.zh { "原机调色板" } else { "Native Palette" },
     };
 
-    let mut rows = vec![list_row(s.display_mode)
-        .icon(Icon::Star)
-        .detail(mode_desc)
-        .trailing(Trailing::Choice(mode_label.to_string()))
-        .key("rag-display-mode")
-        .autofocus()
-        .on_press(OverlayMsg::CycleDisplayMode(1))
-        .on_adjust(OverlayMsg::CycleDisplayMode)];
+    let mut rows = vec![
+        list_row(s.display_mode)
+            .icon(Icon::Star)
+            .detail(mode_desc)
+            .trailing(Trailing::Choice(mode_label.to_string()))
+            .key("rag-display-mode")
+            .autofocus()
+            .on_press(OverlayMsg::CycleDisplayMode(1))
+            .on_adjust(OverlayMsg::CycleDisplayMode),
+        list_row(s.aspect_mode)
+            .icon(Icon::Grid)
+            .detail(aspect_desc)
+            .trailing(Trailing::Choice(aspect_label.to_string()))
+            .key("rag-aspect-mode")
+            .on_press(OverlayMsg::CycleAspectMode(1))
+            .on_adjust(OverlayMsg::CycleAspectMode),
+    ];
 
     if core.supports_hd2d_layers() {
         rows.push(
@@ -678,6 +692,12 @@ pub fn apply_overlay_msg(
             let m = list[next];
             session.set_display_mode(m);
             Some(mode_short_label(m, s.zh).to_string())
+        }
+        OverlayMsg::CycleAspectMode(dir) => {
+            session.config.aspect_mode = session.config.aspect_mode.cycle(dir);
+            let _ = session.store.save_config(&session.config);
+            let label = aspect_mode_label(session.config.aspect_mode, s.zh);
+            Some(if s.zh { format!("画面比例：{label}") } else { format!("Aspect: {label}") })
         }
         OverlayMsg::AdjustDepth(dir) => {
             session.config.hd2d_depth = (session.config.hd2d_depth + dir as f32 * 0.2).clamp(0.0, 1.6);

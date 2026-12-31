@@ -28,6 +28,7 @@ pub struct UiStrings {
     pub save_btn: &'static str,
     pub load_btn: &'static str,
     pub display_mode: &'static str,
+    pub aspect_mode: &'static str,
     pub hd2d_depth: &'static str,
     pub hd2d_depth_detail: &'static str,
     pub hd2d_view: &'static str,
@@ -93,6 +94,7 @@ impl UiStrings {
         save_btn: "存",
         load_btn: "读",
         display_mode: "显示特效",
+        aspect_mode: "画面比例",
         hd2d_depth: "HD-2D 景深",
         hd2d_depth_detail: "远景虚化、层距与阴影",
         hd2d_view: "HD-2D 3D 视角",
@@ -151,6 +153,7 @@ impl UiStrings {
         save_btn: "Save",
         load_btn: "Load",
         display_mode: "Visual Effect",
+        aspect_mode: "Aspect Ratio",
         hd2d_depth: "HD-2D Depth",
         hd2d_depth_detail: "DOF bokeh, depth & shadows",
         hd2d_view: "HD-2D 3D View",
@@ -215,6 +218,7 @@ impl UiStrings {
             self.slot_saved_detail.into(),
             self.slot_empty_detail.into(),
             self.display_mode.into(),
+            self.aspect_mode.into(),
             self.hd2d_depth.into(),
             self.hd2d_depth_detail.into(),
             self.hd2d_view.into(),
@@ -241,7 +245,7 @@ impl UiStrings {
             self.replay_banner.into(),
             self.bullet_pill.into(),
             self.ff_pill.into(),
-            "原生锐利像素经典电视微浮雕玻璃原机校色怀旧豆绿掌机屏复古琥珀单色屏静态动态剧场视差正面微缩俯视左侧立体右侧广角影盒视角预设快切快跳秒从此处复活暂停逐帧取消保调音频槽位已保存已读取已导出截图回放快进子弹时间时光回溯总缓冲反光液晶点阵阴影曲屏扫描线荧光粉微光暗角柔焦画廊观景暖金质感滤镜防抖双线性按推右摇杆调节远景虚化层距默认倒带支持随时屏幕方向手动横屏竖屏锁定旋转自动匹配按键0123456789.:/%×±+-←→◀▶↺●()[]".into(),
+            "原生锐利像素经典电视微浮雕玻璃原机校色怀旧豆绿掌机屏复古琥珀单色屏静态动态剧场视差正面微缩俯视左侧立体右侧广角影盒视角预设快切快跳秒从此处复活暂停逐帧取消保调音频槽位已保存已读取已导出截图回放快进子弹时间时光回溯总缓冲反光液晶点阵阴影曲屏扫描线荧光粉微光暗角柔焦画廊观景暖金质感滤镜防抖双线性按推右摇杆调节远景虚化层距默认倒带支持随时屏幕方向手动横屏竖屏锁定旋转自动匹配按键画面比例铺满拉伸整数缩放核心居中显示标准消除左右黑边无全倍点对零畸变最：（）0123456789.:/%×±+-←→◀▶↺●()[]".into(),
         ]
     }
 }

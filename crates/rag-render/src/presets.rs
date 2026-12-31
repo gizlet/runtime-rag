@@ -1,6 +1,6 @@
 //! Color palettes and per-system display presets for `rag-render`.
 
-use rag_core::{DisplayModeId, GbPaletteId, Hd2dViewPreset};
+use rag_core::{AspectMode, DisplayModeId, GbPaletteId, Hd2dViewPreset};
 
 /// Four-shade Game Boy palette in linear-ish sRGB `[0.0..1.0]` ordered darkest -> lightest.
 #[derive(Clone, Copy, Debug)]
@@ -120,5 +120,33 @@ pub fn view_preset_label(view: Hd2dViewPreset, zh: bool) -> &'static str {
         (Hd2dViewPreset::Right3d, false) => "Right 3D",
         (Hd2dViewPreset::WideStage, true) => "广角影盒",
         (Hd2dViewPreset::WideStage, false) => "Wide Shadow-Box",
+    }
+}
+
+/// Human-readable short viewport aspect ratio preset label.
+pub fn aspect_mode_label(mode: AspectMode, zh: bool) -> &'static str {
+    match (mode, zh) {
+        (AspectMode::Native, true) => "原生比例",
+        (AspectMode::Native, false) => "Native",
+        (AspectMode::Ratio4x3, true) => "4:3",
+        (AspectMode::Ratio4x3, false) => "4:3",
+        (AspectMode::Full, true) => "铺满拉伸",
+        (AspectMode::Full, false) => "Full Stretch",
+        (AspectMode::Integer, true) => "整数缩放",
+        (AspectMode::Integer, false) => "Integer Scale",
+    }
+}
+
+/// One-line description shown under the viewport aspect ratio picker.
+pub fn aspect_mode_desc(mode: AspectMode, zh: bool) -> &'static str {
+    match (mode, zh) {
+        (AspectMode::Native, true) => "按核心原生比例居中显示",
+        (AspectMode::Native, false) => "Centered at core's native aspect ratio",
+        (AspectMode::Ratio4x3, true) => "标准 4:3 画面 · 消除 FC/SFC 左右黑边",
+        (AspectMode::Ratio4x3, false) => "Classic 4:3 frame · fills 4:3 handheld screens",
+        (AspectMode::Full, true) => "无黑边铺满全屏（按屏幕比例拉伸）",
+        (AspectMode::Full, false) => "Stretch edge-to-edge to fill entire screen",
+        (AspectMode::Integer, true) => "像素整数倍点对点缩放 · 零畸变最锐利",
+        (AspectMode::Integer, false) => "Exact integer pixel multiples · crispest grid",
     }
 }

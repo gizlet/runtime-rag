@@ -632,6 +632,18 @@ impl EmulatorSession {
         }
     }
 
+    /// Active frame pixel dimensions, falling back to libretro base geometry before the first frame.
+    pub fn base_source_size(&self) -> (u32, u32) {
+        if self.video.width > 0 && self.video.height > 0 {
+            (self.video.width, self.video.height)
+        } else {
+            (
+                self.core.av_info.geometry.base_width,
+                self.core.av_info.geometry.base_height,
+            )
+        }
+    }
+
     pub fn apply_palette_vars(&mut self) {
         if self.core_id == CoreId::Nestopia {
             self.core.set_variable(

@@ -11,7 +11,8 @@
 use crate::presets::{amber_palette_colors, gb_palette_colors};
 use crate::shaders::ShaderBank;
 use rag_core::{
-    CoreId, DisplayModeId, GbPaletteId, Hd2dViewPreset, LayerFrame, LayerKind, VideoFrame,
+    AspectMode, CoreId, DisplayModeId, GbPaletteId, Hd2dViewPreset, LayerFrame, LayerKind,
+    VideoFrame,
 };
 use raylib_sys as ffi;
 use std::ffi::c_void;
@@ -422,6 +423,9 @@ pub struct RenderParams {
     pub hd2d_view: Hd2dViewPreset,
     pub lcd_ghosting: bool,
     pub aspect_ratio: f32,
+    pub aspect_mode: AspectMode,
+    /// Fallback source pixel dimensions before textures are uploaded.
+    pub source_size: (u32, u32),
     /// Directional input in `[-1, 1]` driving gentle damped HD-2D virtual camera follow.
     pub move_input: (f32, f32),
     /// Right-stick (or desktop mouse pointer) vector in `[-1, 1]` orbiting the 3D diorama camera
@@ -590,21 +594,145 @@ impl StageRenderer {
         false
     }
 
-    /// Compute the centered aspect-correct destination rectangle inside the screen.
-    pub fn compute_viewport(screen_w: f32, screen_h: f32, aspect: f32, pad: f32) -> ffi::Rectangle {
-        let avail_w = (screen_w - pad * 2.0).max(16.0);
-        let avail_h = (screen_h - pad * 2.0).max(16.0);
-        let screen_aspect = avail_w / avail_h;
-        let (w, h) = if screen_aspect > aspect {
-            (avail_h * aspect, avail_h)
+    /// Fit `aspect` centered inside `(avail_w, avail_h)` within `(screen_w, screen_h)`.
+    fn fit_aspect_rect(
+        screen_w: f32,
+        screen_h: f32,
+        avail_w: f32,
+        avail_h: f32,
+        aspect: f32,
+    ) -> ffi::Rectangle {
+        let aspect = if aspect.is_finite() && aspect > 0.05 {
+            aspect
         } else {
-            (avail_w, avail_w / aspect)
+            4.0 / 3.0
+        };
+        let max_w = avail_w.min(screen_w).floor().max(1.0);
+        let max_h = avail_h.min(screen_h).floor().max(1.0);
+        let screen_aspect = max_w / max_h;
+        let (w, h) = if screen_aspect > aspect {
+            ((max_h * aspect).round().clamp(1.0, max_w), max_h)
+        } else {
+            (max_w, (max_w / aspect).round().clamp(1.0, max_h))
         };
         ffi::Rectangle {
-            x: ((screen_w - w) * 0.5).floor(),
-            y: ((screen_h - h) * 0.5).floor(),
-            width: w.floor(),
-            height: h.floor(),
+            x: ((screen_w - w) * 0.5).floor().max(0.0),
+            y: ((screen_h - h) * 0.5).floor().max(0.0),
+            width: w,
+            height: h,
+        }
+    }
+
+    /// Compute the centered destination viewport rectangle inside the screen for `aspect_mode`.
+    ///
+    /// Single source of truth consumed by L1 shaders, L2 HD-2D 3D stage + scissor + flat HUD,
+    /// visual Rewind Timeline preview, and desktop pointer-to-light coordinate mapping.
+    pub fn compute_viewport(
+        screen_w: f32,
+        screen_h: f32,
+        native_aspect: f32,
+        source_size: (u32, u32),
+        aspect_mode: AspectMode,
+        pad: f32,
+    ) -> ffi::Rectangle {
+        let screen_w = if screen_w.is_finite() { screen_w.max(1.0) } else { 1.0 };
+        let screen_h = if screen_h.is_finite() { screen_h.max(1.0) } else { 1.0 };
+        let pad = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
+        let avail_w = (screen_w - pad * 2.0).max(1.0);
+        let avail_h = (screen_h - pad * 2.0).max(1.0);
+
+        match aspect_mode {
+            AspectMode::Native => {
+                Self::fit_aspect_rect(screen_w, screen_h, avail_w, avail_h, native_aspect)
+            }
+            AspectMode::Ratio4x3 => {
+                Self::fit_aspect_rect(screen_w, screen_h, avail_w, avail_h, 4.0 / 3.0)
+            }
+            AspectMode::Full => {
+                let w = avail_w.min(screen_w).floor().max(1.0);
+                let h = avail_h.min(screen_h).floor().max(1.0);
+                ffi::Rectangle {
+                    x: ((screen_w - w) * 0.5).floor().max(0.0),
+                    y: ((screen_h - h) * 0.5).floor().max(0.0),
+                    width: w,
+                    height: h,
+                }
+            }
+            AspectMode::Integer => {
+                let (sw, sh) = source_size;
+                if sw == 0 || sh == 0 {
+                    return Self::fit_aspect_rect(
+                        screen_w,
+                        screen_h,
+                        avail_w,
+                        avail_h,
+                        native_aspect,
+                    );
+                }
+                let src_w = sw as f32;
+                let src_h = sh as f32;
+                // Quantize pixel aspect ratio to an integer (rx, ry) unit only for strongly
+                // anamorphic frames (e.g. SNES 512×224 hi-res, PCE 512×240, MD 320×448 interlace,
+                // Atari 2600 160×210 double-wide TIA pixels); standard frames stay (1, 1).
+                let (rx, ry) = if native_aspect.is_finite() && native_aspect > 0.05 {
+                    let par = native_aspect / (src_w / src_h);
+                    if par >= 1.5 {
+                        (par.round().clamp(1.0, 4.0), 1.0)
+                    } else if par <= 1.0 / 1.5 {
+                        (1.0, (1.0 / par).round().clamp(1.0, 4.0))
+                    } else {
+                        (1.0, 1.0)
+                    }
+                } else {
+                    (1.0, 1.0)
+                };
+                let max_w = avail_w.min(screen_w).floor().max(1.0);
+                let max_h = avail_h.min(screen_h).floor().max(1.0);
+                let unit_w = src_w * rx;
+                let unit_h = src_h * ry;
+                let scale = (max_w / unit_w).floor().min((max_h / unit_h).floor());
+                if scale >= 1.0 {
+                    let w = unit_w * scale;
+                    let h = unit_h * scale;
+                    ffi::Rectangle {
+                        x: ((screen_w - w) * 0.5).floor().max(0.0),
+                        y: ((screen_h - h) * 0.5).floor().max(0.0),
+                        width: w,
+                        height: h,
+                    }
+                } else {
+                    // Screen is smaller than a 1× integer unit: fall back to aspect-preserving fit
+                    // so the viewport never overflows or clips offscreen.
+                    Self::fit_aspect_rect(screen_w, screen_h, avail_w, avail_h, native_aspect)
+                }
+            }
+        }
+    }
+
+    fn active_source_size(
+        &self,
+        video: &VideoFrame,
+        layers: &LayerFrame,
+        can_hd2d: bool,
+        fallback_size: (u32, u32),
+    ) -> (u32, u32) {
+        if can_hd2d {
+            let mut best_w = 0u32;
+            let mut best_h = 0u32;
+            for slice in layers.slices.iter().take(MAX_LAYERS) {
+                best_w = best_w.max(u32::from(slice.width));
+                best_h = best_h.max(u32::from(slice.height));
+            }
+            if best_w > 1 && best_h > 1 {
+                return (best_w, best_h);
+            }
+        } else if self.cur_frame.is_ready() && self.cur_frame.w > 0 && self.cur_frame.h > 0 {
+            return (self.cur_frame.w, self.cur_frame.h);
+        }
+        if video.width > 0 && video.height > 0 {
+            (video.width, video.height)
+        } else {
+            fallback_size
         }
     }
 
@@ -714,7 +842,21 @@ impl StageRenderer {
     /// Draw the current game frame inside the active `BeginDrawing()` pass.
     pub fn draw(&mut self, video: &VideoFrame, layers: &LayerFrame, params: RenderParams) {
         let (sw, sh) = unsafe { (ffi::GetScreenWidth() as f32, ffi::GetScreenHeight() as f32) };
-        let dst = Self::compute_viewport(sw, sh, params.aspect_ratio, 0.0);
+        let can_hd2d = can_render_hd2d(
+            params.mode,
+            layers,
+            self.shaders.hd2d.id != 0,
+            &self.layer_slots,
+        );
+        let src_size = self.active_source_size(video, layers, can_hd2d, params.source_size);
+        let dst = Self::compute_viewport(
+            sw,
+            sh,
+            params.aspect_ratio,
+            src_size,
+            params.aspect_mode,
+            0.0,
+        );
         self.last_viewport = dst;
         self.last_draw_calls = 0;
 
@@ -724,13 +866,6 @@ impl StageRenderer {
         }
 
         self.update_camera_and_light(params);
-
-        let can_hd2d = can_render_hd2d(
-            params.mode,
-            layers,
-            self.shaders.hd2d.id != 0,
-            &self.layer_slots,
-        );
 
         let target_blend = if can_hd2d { 1.0 } else { 0.0 };
         self.hd2d_blend += (target_blend - self.hd2d_blend) * (params.dt * 12.0).clamp(0.15, 1.0);
@@ -1522,5 +1657,191 @@ mod tests {
 
         let fallback = LayerFrame { fallback_2d: true, ..layers };
         assert!(!can_render_hd2d(DisplayModeId::Hd2dDynamic, &fallback, true, &slots));
+    }
+
+    fn assert_rect_eq(r: ffi::Rectangle, x: f32, y: f32, w: f32, h: f32) {
+        assert_eq!(
+            (r.x, r.y, r.width, r.height),
+            (x, y, w, h),
+            "expected ({x}, {y}, {w}x{h}), got ({}, {}, {}x{})",
+            r.x,
+            r.y,
+            r.width,
+            r.height
+        );
+    }
+
+    #[test]
+    fn compute_viewport_handles_all_aspect_modes_across_handheld_resolutions() {
+        let nes_par_aspect = (256.0 * 8.0) / (240.0 * 7.0); // ~1.2190476 (Nestopia NTSC 8:7 PAR)
+
+        // 640×480 (R36S / RG35XX / RG353) with NES 256×240
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, nes_par_aspect, (256, 240), AspectMode::Native, 0.0),
+            27.0, 0.0, 585.0, 480.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, nes_par_aspect, (256, 240), AspectMode::Ratio4x3, 0.0),
+            0.0, 0.0, 640.0, 480.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, nes_par_aspect, (256, 240), AspectMode::Full, 0.0),
+            0.0, 0.0, 640.0, 480.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, nes_par_aspect, (256, 240), AspectMode::Integer, 0.0),
+            64.0, 0.0, 512.0, 480.0,
+        );
+
+        // 1024×768 (4:3 HD handheld) with NES 256×240 & GBA 240×160
+        assert_rect_eq(
+            StageRenderer::compute_viewport(1024.0, 768.0, nes_par_aspect, (256, 240), AspectMode::Ratio4x3, 0.0),
+            0.0, 0.0, 1024.0, 768.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(1024.0, 768.0, nes_par_aspect, (256, 240), AspectMode::Integer, 0.0),
+            128.0, 24.0, 768.0, 720.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(1024.0, 768.0, 240.0 / 160.0, (240, 160), AspectMode::Integer, 0.0),
+            32.0, 64.0, 960.0, 640.0,
+        );
+
+        // 720×720 (1:1 square handheld: RGB30 / R36Max2 / RG CubeXX)
+        assert_rect_eq(
+            StageRenderer::compute_viewport(720.0, 720.0, 160.0 / 144.0, (160, 144), AspectMode::Native, 0.0),
+            0.0, 36.0, 720.0, 648.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(720.0, 720.0, 160.0 / 144.0, (160, 144), AspectMode::Integer, 0.0),
+            40.0, 72.0, 640.0, 576.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(720.0, 720.0, nes_par_aspect, (256, 240), AspectMode::Ratio4x3, 0.0),
+            0.0, 90.0, 720.0, 540.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(720.0, 720.0, nes_par_aspect, (256, 240), AspectMode::Full, 0.0),
+            0.0, 0.0, 720.0, 720.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(720.0, 720.0, 240.0 / 160.0, (240, 160), AspectMode::Integer, 0.0),
+            0.0, 120.0, 720.0, 480.0,
+        );
+
+        // 1280×720 (16:9) with NES 256×240
+        assert_rect_eq(
+            StageRenderer::compute_viewport(1280.0, 720.0, nes_par_aspect, (256, 240), AspectMode::Ratio4x3, 0.0),
+            160.0, 0.0, 960.0, 720.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(1280.0, 720.0, nes_par_aspect, (256, 240), AspectMode::Full, 0.0),
+            0.0, 0.0, 1280.0, 720.0,
+        );
+        assert_rect_eq(
+            StageRenderer::compute_viewport(1280.0, 720.0, nes_par_aspect, (256, 240), AspectMode::Integer, 0.0),
+            256.0, 0.0, 768.0, 720.0,
+        );
+    }
+
+    #[test]
+    fn compute_viewport_integer_handles_anamorphic_portrait_and_small_window_fallback() {
+        // WonderSwan Portrait (144×224) on 640×480 -> exact 2× (288×448) centered
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, 144.0 / 224.0, (144, 224), AspectMode::Integer, 0.0),
+            176.0, 16.0, 288.0, 448.0,
+        );
+        // SNES Hi-Res (512×224, DAR 4:3) on 640×480 -> PAR-quantized (1×, 2×) = 512×448 (no vertical squash)
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, 4.0 / 3.0, (512, 224), AspectMode::Integer, 0.0),
+            64.0, 16.0, 512.0, 448.0,
+        );
+        // Atari 2600 TIA (160×210, DAR 4:3) on 640×480 -> PAR-quantized (2×, 1×) × 2 = 640×420
+        assert_rect_eq(
+            StageRenderer::compute_viewport(640.0, 480.0, 4.0 / 3.0, (160, 210), AspectMode::Integer, 0.0),
+            0.0, 30.0, 640.0, 420.0,
+        );
+        // Minimum desktop window (320×240) with Virtual Boy (384×224) -> falls back safely within bounds
+        let vb = StageRenderer::compute_viewport(320.0, 240.0, 384.0 / 224.0, (384, 224), AspectMode::Integer, 0.0);
+        assert_rect_eq(vb, 0.0, 26.0, 320.0, 187.0);
+
+        // Invariant sweep across degenerate/valid inputs: always integer, centered, strictly in-bounds.
+        for &(sw, sh) in &[(640.0, 480.0), (1024.0, 768.0), (720.0, 720.0), (1280.0, 720.0), (320.0, 240.0)] {
+            for mode in AspectMode::ALL {
+                for &(src_w, src_h, asp) in &[
+                    (256, 240, 4.0 / 3.0),
+                    (160, 144, 160.0 / 144.0),
+                    (240, 160, 1.5),
+                    (144, 224, 144.0 / 224.0),
+                    (0, 0, f32::NAN),
+                ] {
+                    let r = StageRenderer::compute_viewport(sw, sh, asp, (src_w, src_h), mode, 0.0);
+                    assert!(r.x >= 0.0 && r.y >= 0.0);
+                    assert!(r.width >= 1.0 && r.height >= 1.0);
+                    assert!(r.x + r.width <= sw && r.y + r.height <= sh);
+                    let right_margin = sw - (r.x + r.width);
+                    let bottom_margin = sh - (r.y + r.height);
+                    assert!((r.x - right_margin).abs() <= 1.0);
+                    assert!((r.y - bottom_margin).abs() <= 1.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn active_source_size_reads_live_hd2d_layers_and_skips_1x1_uniform_sky() {
+        let mut renderer = StageRenderer::new();
+        // Simulate stale 224×144 landscape dimensions on layer_slots[1] and video after
+        // WonderSwan rotates to 144×224 portrait while skip_2d_when_layers is active.
+        renderer.layer_slots[1].tex[0].id = 9;
+        renderer.layer_slots[1].w = 224;
+        renderer.layer_slots[1].h = 144;
+        let stale_video = VideoFrame {
+            width: 224,
+            height: 144,
+            rgba: Vec::new(),
+            frame_seq: 1,
+        };
+        let rotated_layers = LayerFrame {
+            slices: vec![
+                LayerSlice {
+                    kind: LayerKind::BgFar,
+                    width: 1,
+                    height: 1,
+                    depth_hint: -0.5,
+                    cast_shadow: false,
+                    rgba: vec![0, 0, 0, 255],
+                },
+                LayerSlice {
+                    kind: LayerKind::SprFront,
+                    width: 144,
+                    height: 224,
+                    depth_hint: 0.5,
+                    cast_shadow: true,
+                    rgba: Vec::new(),
+                },
+            ],
+            fallback_2d: false,
+            frame_seq: 2,
+        };
+        assert_eq!(
+            renderer.active_source_size(&stale_video, &rotated_layers, true, (224, 144)),
+            (144, 224)
+        );
+
+        // Lone 1×1 uniform sky falls back cleanly to video / fallback dimensions.
+        let sky_only = LayerFrame {
+            slices: vec![rotated_layers.slices[0].clone()],
+            fallback_2d: false,
+            frame_seq: 3,
+        };
+        assert_eq!(
+            renderer.active_source_size(&stale_video, &sky_only, true, (256, 240)),
+            (224, 144)
+        );
+        assert_eq!(
+            renderer.active_source_size(&VideoFrame::default(), &sky_only, true, (256, 240)),
+            (256, 240)
+        );
     }
 }
