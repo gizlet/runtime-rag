@@ -418,16 +418,102 @@ impl SaveStore {
         atomic_write(&self.config_path(), json.as_bytes())
     }
 
-    pub fn load_meta(&self, rom_name: &str, core: CoreId) -> GameMeta {
-        let mut meta: GameMeta = std::fs::read_to_string(self.meta_path())
+    pub fn read_raw_meta(&self) -> Option<GameMeta> {
+        std::fs::read_to_string(self.meta_path())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+    }
+
+    pub fn load_meta(&self, rom_name: &str, core: CoreId) -> GameMeta {
+        let mut meta: GameMeta = self.read_raw_meta().unwrap_or_default();
         if meta.rom_name.is_empty() {
             meta.rom_name = rom_name.to_string();
         }
         meta.core = core.canonical_name().to_string();
         meta
+    }
+
+    /// Move existing state/thumbnail files for `slots` into `states/legacy/<label>/` so a core
+    /// change or incompatible savestate never silently overwrites previous suspended progress.
+    /// Returns `Ok(Some(archive_dir))` when at least one file was archived, or `Ok(None)` when
+    /// none of the selected slots had files on disk.
+    pub fn archive_states_for_core(
+        &self,
+        label: &str,
+        slots: &[usize],
+    ) -> Result<Option<PathBuf>, String> {
+        let mut files: Vec<(PathBuf, String)> = Vec::new();
+        for &slot in slots {
+            for path in [self.state_path(slot), self.thumb_path(slot)] {
+                if path.is_file() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        files.push((path.clone(), name.to_string()));
+                    }
+                }
+            }
+        }
+        if files.is_empty() {
+            return Ok(None);
+        }
+
+        let safe_label: String = label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_label = if safe_label.trim_matches('_').is_empty() {
+            "legacy".to_string()
+        } else {
+            safe_label
+        };
+
+        let base_dir = self.states_dir().join("legacy").join(&safe_label);
+        let needs_subdir = files.iter().any(|(_, name)| base_dir.join(name).exists());
+        let archive_dir = if !needs_subdir {
+            base_dir
+        } else {
+            let ts = now_unix();
+            let mut candidate = base_dir.join(ts.to_string());
+            let mut seq = 1u32;
+            while candidate.exists() {
+                candidate = base_dir.join(format!("{ts}-{seq}"));
+                seq = seq.saturating_add(1);
+            }
+            candidate
+        };
+
+        std::fs::create_dir_all(&archive_dir)
+            .map_err(|e| format!("failed creating legacy state dir {}: {e}", archive_dir.display()))?;
+
+        // Snapshot prior meta.json beside archived states so their origin core remains self-evident.
+        let meta_src = self.meta_path();
+        let meta_dst = archive_dir.join("meta.json");
+        if meta_src.is_file() && !meta_dst.exists() {
+            let _ = std::fs::copy(&meta_src, &meta_dst);
+        }
+
+        for (src, name) in files {
+            let dst = archive_dir.join(&name);
+            if let Err(rename_err) = std::fs::rename(&src, &dst) {
+                std::fs::copy(&src, &dst).map_err(|copy_err| {
+                    format!(
+                        "failed archiving {} -> {} (rename: {rename_err}; copy: {copy_err})",
+                        src.display(),
+                        dst.display()
+                    )
+                })?;
+                std::fs::remove_file(&src).map_err(|rm_err| {
+                    format!("failed removing archived source {}: {rm_err}", src.display())
+                })?;
+            }
+        }
+
+        Ok(Some(archive_dir))
     }
 
     pub fn save_meta(&self, meta: &GameMeta) -> Result<(), String> {
@@ -558,5 +644,58 @@ mod tests {
         let legacy: RagConfig = serde_json::from_str(r#"{"volume":0.75}"#).unwrap();
         assert_eq!(legacy.wswan_rotation, WswanRotation::Manual);
         assert!((legacy.volume - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn preserves_legacy_states_on_core_migration_without_overwriting_backups() {
+        let root = std::env::temp_dir().join(format!(
+            "rag-legacy-state-test-{}-{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = SaveStore::new(root.clone(), "game".to_string());
+
+        let old_meta = GameMeta {
+            rom_name: "game".to_string(),
+            core: "bsnes_mercury_performance".to_string(),
+            play_seconds: 120,
+            launch_count: 3,
+            last_played_unix: 1000,
+        };
+        store.save_meta(&old_meta).unwrap();
+        store.save_sram(b"SRAM_BYTES").unwrap();
+        std::fs::write(store.state_path(0), b"BSNES_AUTO_V1").unwrap();
+        std::fs::write(store.thumb_path(0), b"PNG_AUTO_V1").unwrap();
+        std::fs::write(store.state_path(1), b"BSNES_SLOT1_V1").unwrap();
+
+        let raw = store.read_raw_meta().unwrap();
+        assert_eq!(raw.core, "bsnes_mercury_performance");
+
+        let all_slots: Vec<usize> = (0..=MANUAL_SLOTS).collect();
+        let dir1 = store
+            .archive_states_for_core(&raw.core, &all_slots)
+            .unwrap()
+            .expect("expected legacy archive directory");
+        assert!(dir1.ends_with("legacy/bsnes_mercury_performance"));
+        assert_eq!(std::fs::read(dir1.join("auto.state")).unwrap(), b"BSNES_AUTO_V1");
+        assert_eq!(std::fs::read(dir1.join("auto.png")).unwrap(), b"PNG_AUTO_V1");
+        assert_eq!(std::fs::read(dir1.join("slot1.state")).unwrap(), b"BSNES_SLOT1_V1");
+        assert!(dir1.join("meta.json").is_file());
+        assert!(!store.state_path(0).exists());
+        assert!(!store.state_path(1).exists());
+        assert_eq!(store.load_sram().unwrap(), b"SRAM_BYTES");
+
+        // Second archive with the same label must not overwrite the first backup.
+        std::fs::write(store.state_path(0), b"BSNES_AUTO_V2").unwrap();
+        let dir2 = store
+            .archive_states_for_core("bsnes_mercury_performance", &[0])
+            .unwrap()
+            .expect("expected timestamped backup directory");
+        assert_ne!(dir1, dir2);
+        assert_eq!(std::fs::read(dir1.join("auto.state")).unwrap(), b"BSNES_AUTO_V1");
+        assert_eq!(std::fs::read(dir2.join("auto.state")).unwrap(), b"BSNES_AUTO_V2");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

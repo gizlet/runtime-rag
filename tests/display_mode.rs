@@ -390,6 +390,107 @@ fn snes_mode7_and_color_math_fallback_cleanly_to_2d() {
 }
 
 #[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native snes9x2010 library"]
+fn snes_upgrade_from_bsnes_preserves_legacy_auto_save_and_boots_cleanly() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::Snes9x2010;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+    let rom_path = fixtures.join("roms/test.sfc");
+
+    // 1) Upgrade with existing meta.json pointing to bsnes_mercury_performance:
+    //    must archive auto.state / auto.png / slot1.state before writing new snes9x2010 states.
+    let save1 = fixtures.join("save/snes-upgrade-meta");
+    let _ = fs::remove_dir_all(&save1);
+    fs::create_dir_all(save1.join("states")).unwrap();
+    fs::create_dir_all(save1.join("saves")).unwrap();
+    let legacy_auto = b"BSNES_LEGACY_AUTO_STATE_BYTES";
+    let legacy_png = b"BSNES_LEGACY_AUTO_PNG";
+    let legacy_slot1 = b"BSNES_LEGACY_SLOT1_BYTES";
+    let battery_sram = vec![0x42u8; 2048];
+    fs::write(
+        save1.join("meta.json"),
+        r#"{"rom_name":"test","core":"bsnes_mercury_performance","play_seconds":300,"launch_count":5,"last_played_unix":1700000000}"#,
+    )
+    .unwrap();
+    fs::write(save1.join("states/auto.state"), legacy_auto).unwrap();
+    fs::write(save1.join("states/auto.png"), legacy_png).unwrap();
+    fs::write(save1.join("states/slot1.state"), legacy_slot1).unwrap();
+    fs::write(save1.join("saves/test.srm"), &battery_sram).unwrap();
+
+    let mut sess1 = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&rom_path, Some(core)).unwrap(),
+        save1.clone(),
+        false,
+        true,
+        Some(DisplayModeId::SharpPixel),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        sess1.step_display_tick(1.0 / f64::from(sess1.fps()), 0, 1.0);
+    }
+    sess1.shutdown_save();
+    drop(sess1);
+
+    let legacy_dir = save1.join("states/legacy/bsnes_mercury_performance");
+    assert_eq!(fs::read(legacy_dir.join("auto.state")).unwrap(), legacy_auto);
+    assert_eq!(fs::read(legacy_dir.join("auto.png")).unwrap(), legacy_png);
+    assert_eq!(fs::read(legacy_dir.join("slot1.state")).unwrap(), legacy_slot1);
+    assert!(legacy_dir.join("meta.json").is_file());
+    assert_eq!(fs::read(save1.join("saves/test.srm")).unwrap(), battery_sram);
+
+    let updated_meta = fs::read_to_string(save1.join("meta.json")).unwrap();
+    assert!(updated_meta.contains("\"core\": \"snes9x2010\""), "meta={updated_meta}");
+    assert!(updated_meta.contains("\"launch_count\": 6"), "meta={updated_meta}");
+
+    // The newly written auto.state must now be a valid snes9x2010 state.
+    let new_auto = fs::read(save1.join("states/auto.state")).unwrap();
+    assert_ne!(new_auto, legacy_auto);
+    let mut sess_reopen = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&rom_path, Some(core)).unwrap(),
+        save1.clone(),
+        false,
+        true,
+        Some(DisplayModeId::SharpPixel),
+    )
+    .unwrap();
+    let resumed_state = sess_reopen.store.read_slot(0).unwrap();
+    assert!(sess_reopen.core.unserialize(&resumed_state));
+    drop(sess_reopen);
+
+    // 2) Orphaned incompatible auto.state with no meta.json must also be archived, not overwritten.
+    let save2 = fixtures.join("save/snes-upgrade-nometa");
+    let _ = fs::remove_dir_all(&save2);
+    fs::create_dir_all(save2.join("states")).unwrap();
+    fs::write(save2.join("states/auto.state"), legacy_auto).unwrap();
+    let mut sess2 = EmulatorSession::open_dynamic(
+        core,
+        &library,
+        load_rom_file(&rom_path, Some(core)).unwrap(),
+        save2.clone(),
+        false,
+        true,
+        Some(DisplayModeId::SharpPixel),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        sess2.step_display_tick(1.0 / f64::from(sess2.fps()), 0, 1.0);
+    }
+    sess2.shutdown_save();
+    drop(sess2);
+
+    assert_eq!(
+        fs::read(save2.join("states/legacy/incompatible/auto.state")).unwrap(),
+        legacy_auto
+    );
+    assert_ne!(fs::read(save2.join("states/auto.state")).unwrap(), legacy_auto);
+}
+
+#[test]
 #[ignore = "scripts/ci-desktop.sh supplies the native beetle-wswan library"]
 fn wswan_high_prio_sprite_clears_spr_back_and_supports_rotation_and_xy_aliases() {
     let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
