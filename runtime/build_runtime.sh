@@ -80,7 +80,7 @@ for required in \
     usr/share/doc/gambatte/copyright \
     usr/share/doc/mgba/copyright \
     usr/share/doc/libinih/copyright \
-    usr/share/doc/bsnes-mercury/copyright \
+    usr/share/doc/snes9x2010/copyright \
     usr/share/doc/beetle-pce-fast/copyright \
     usr/share/doc/beetle-wswan/copyright \
     usr/share/doc/genesis-plus-gx/copyright \
@@ -99,7 +99,7 @@ for required in \
     usr/lib/aarch64-linux-gnu/libretro/nestopia_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/gambatte_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mgba_libretro.so \
-    usr/lib/aarch64-linux-gnu/libretro/bsnes_mercury_performance_libretro.so \
+    usr/lib/aarch64-linux-gnu/libretro/snes9x2010_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mednafen_pce_fast_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/mednafen_wswan_libretro.so \
     usr/lib/aarch64-linux-gnu/libretro/genesis_plus_gx_libretro.so \
@@ -114,7 +114,7 @@ for required in \
     usr/share/libretro/info/nestopia_libretro.info \
     usr/share/libretro/info/gambatte_libretro.info \
     usr/share/libretro/info/mgba_libretro.info \
-    usr/share/libretro/info/bsnes_mercury_performance_libretro.info \
+    usr/share/libretro/info/snes9x2010_libretro.info \
     usr/share/libretro/info/mednafen_pce_fast_libretro.info \
     usr/share/libretro/info/mednafen_wswan_libretro.info \
     usr/share/libretro/info/genesis_plus_gx_libretro.info \

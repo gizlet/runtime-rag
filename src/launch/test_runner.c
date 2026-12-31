@@ -58,8 +58,8 @@ int main(void) {
     /* Original 6 cores */
     assert_inferred(&env, "game.gbc", "gambatte");
     assert_inferred(&env, "game.gba", "mgba");
-    assert_inferred(&env, "game.sfc", "bsnes_mercury_performance");
-    assert_inferred(&env, "game.smc", "bsnes_mercury_performance");
+    assert_inferred(&env, "game.sfc", "snes9x2010");
+    assert_inferred(&env, "game.smc", "snes9x2010");
     assert_inferred(&env, "game.pce", "beetle_pce_fast");
     assert_inferred(&env, "game.ccd", "beetle_pce_fast");
     assert_inferred(&env, "game.ws", "beetle_wswan");
@@ -112,7 +112,11 @@ int main(void) {
     assert_explicit(&env, "game.bin", "picodrive", "picodrive");
 
     /* Explicit aliases */
-    assert_explicit(&env, "pack.zip", "snes", "bsnes_mercury_performance");
+    assert_explicit(&env, "pack.zip", "snes", "snes9x2010");
+    assert_explicit(&env, "pack.zip", "snes9x2010", "snes9x2010");
+    assert_explicit(&env, "pack.zip", "snes9x", "snes9x2010");
+    assert_explicit(&env, "pack.zip", "bsnes_mercury_performance", "snes9x2010");
+    assert_explicit(&env, "pack.zip", "bsnes_mercury_performance_libretro.so", "snes9x2010");
     assert_explicit(&env, "pack.zip", "mednafen_pce_fast_libretro.so", "beetle_pce_fast");
     assert_explicit(&env, "pack.zip", "wswan", "beetle_wswan");
     assert_explicit(&env, "pack.zip", "md", "genesis_plus_gx");
@@ -135,7 +139,7 @@ int main(void) {
     assert(parse_cli_args(4, argv6, &env, &cmd, err, sizeof(err)) == 0);
     assert(cmd.run.core_name == NULL);
 
-    const char *argv15[] = {"run", "--dir=/roms", "--entry=game.sfc", "--save=/s", "--", "--core", "snes9x"};
+    const char *argv15[] = {"run", "--dir=/roms", "--entry=game.sfc", "--save=/s", "--", "--core", "unknown_snes"};
     assert(parse_cli_args(7, argv15, &env, &cmd, err, sizeof(err)) != 0);
 
     puts("test_runner: all CLI tests passed");

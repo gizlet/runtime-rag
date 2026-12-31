@@ -22,7 +22,7 @@ export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$EMSDK/upstream/emscripte
 export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
 
 # 1. Build the 3 Web-template patched static libretro archives (.a) via emcmake.
-# Keep the Web build scoped to the existing rag-{nes,gb,gba}-web templates (bsnes-mercury uses libco).
+# Keep the Web build scoped to the existing rag-{nes,gb,gba}-web templates.
 wasm_cores="$project/build/wasm-cores"
 rm -rf "$wasm_cores"
 "$python" cores/build_cores.py --cores nestopia,gambatte,mgba --out "$wasm_cores" --licenses-dir "$wasm_cores/licenses" --target "$target"

@@ -5,7 +5,7 @@ option(RAG_CORE_STATIC "Build static libretro archives (.a) for WASM" OFF)
 set(GIZLET_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../include" CACHE PATH "Path to gizlet_layers.h")
 set(NESTOPIA_SRC_DIR "" CACHE PATH "Patched Nestopia source directory")
 set(GAMBATTE_SRC_DIR "" CACHE PATH "Patched Gambatte source directory")
-set(BSNES_SRC_DIR "" CACHE PATH "Patched bsnes-mercury source directory")
+set(SNES9X2010_SRC_DIR "" CACHE PATH "Patched snes9x2010 source directory")
 set(PCE_SRC_DIR "" CACHE PATH "Patched beetle-pce-fast source directory")
 set(WSWAN_SRC_DIR "" CACHE PATH "Patched beetle-wswan source directory")
 set(GPGX_SRC_DIR "" CACHE PATH "Genesis Plus GX source directory")
@@ -197,115 +197,123 @@ if(GAMBATTE_SRC_DIR AND EXISTS "${GAMBATTE_SRC_DIR}/libgambatte/libretro/libretr
 endif()
 
 # ---------------------------------------------------------------------------
-# 3. bsnes-mercury Performance (SNES / SFC) — GPL-3.0-or-later
+# 3. Snes9x 2010 (SNES / SFC) — Non-commercial
 # ---------------------------------------------------------------------------
-if(BSNES_SRC_DIR AND EXISTS "${BSNES_SRC_DIR}/target-libretro/libretro.cpp")
-    set(BS_SFC "${BSNES_SRC_DIR}/sfc")
-    set(BS_GB "${BSNES_SRC_DIR}/gb")
-    set(BS_PROC "${BSNES_SRC_DIR}/processor")
-    set(BS_CXX
-        "${BS_PROC}/arm/arm.cpp"
-        "${BS_PROC}/gsu/gsu.cpp"
-        "${BS_PROC}/hg51b/hg51b.cpp"
-        "${BS_PROC}/lr35902/lr35902.cpp"
-        "${BS_PROC}/r65816/r65816.cpp"
-        "${BS_PROC}/spc700/spc700.cpp"
-        "${BS_PROC}/upd96050/upd96050.cpp"
-        "${BS_GB}/interface/interface.cpp"
-        "${BS_GB}/system/system.cpp"
-        "${BS_GB}/scheduler/scheduler.cpp"
-        "${BS_GB}/memory/memory.cpp"
-        "${BS_GB}/cartridge/cartridge.cpp"
-        "${BS_GB}/cpu/cpu.cpp"
-        "${BS_GB}/ppu/ppu.cpp"
-        "${BS_GB}/apu/apu.cpp"
-        "${BS_GB}/cheat/cheat.cpp"
-        "${BS_GB}/video/video.cpp"
-        "${BS_SFC}/interface/interface.cpp"
-        "${BS_SFC}/base/satellaview/satellaview.cpp"
-        "${BS_SFC}/system/system.cpp"
-        "${BS_SFC}/controller/controller.cpp"
-        "${BS_SFC}/cartridge/cartridge.cpp"
-        "${BS_SFC}/cheat/cheat.cpp"
-        "${BS_SFC}/memory/memory.cpp"
-        "${BS_SFC}/chip/icd2/icd2.cpp"
-        "${BS_SFC}/chip/bsx/bsx.cpp"
-        "${BS_SFC}/chip/nss/nss.cpp"
-        "${BS_SFC}/chip/event/event.cpp"
-        "${BS_SFC}/chip/sa1/sa1.cpp"
-        "${BS_SFC}/chip/superfx/superfx.cpp"
-        "${BS_SFC}/chip/armdsp/armdsp.cpp"
-        "${BS_SFC}/chip/hitachidsp/hitachidsp.cpp"
-        "${BS_SFC}/chip/necdsp/necdsp.cpp"
-        "${BS_SFC}/chip/epsonrtc/epsonrtc.cpp"
-        "${BS_SFC}/chip/sharprtc/sharprtc.cpp"
-        "${BS_SFC}/chip/spc7110/spc7110.cpp"
-        "${BS_SFC}/chip/sdd1/sdd1.cpp"
-        "${BS_SFC}/chip/obc1/obc1.cpp"
-        "${BS_SFC}/chip/hsu1/hsu1.cpp"
-        "${BS_SFC}/chip/msu1/msu1.cpp"
-        "${BS_SFC}/slot/satellaview/satellaview.cpp"
-        "${BS_SFC}/slot/sufamiturbo/sufamiturbo.cpp"
-        "${BS_SFC}/chip/dsp1/dsp1.cpp"
-        "${BS_SFC}/chip/dsp2/dsp2.cpp"
-        "${BS_SFC}/chip/dsp3/dsp3.cpp"
-        "${BS_SFC}/chip/dsp4/dsp4.cpp"
-        "${BS_SFC}/chip/cx4/cx4.cpp"
-        "${BS_SFC}/chip/st0010/st0010.cpp"
-        "${BS_SFC}/chip/sgb-external/sgb-external.cpp"
-        "${BS_SFC}/alt/cpu/cpu.cpp"
-        "${BS_SFC}/alt/smp/smp.cpp"
-        "${BS_SFC}/alt/dsp/dsp.cpp"
-        "${BS_SFC}/alt/ppu-performance/ppu.cpp"
-        "${BSNES_SRC_DIR}/target-libretro/libretro.cpp"
+if(SNES9X2010_SRC_DIR AND EXISTS "${SNES9X2010_SRC_DIR}/libretro/libretro.c")
+    set(S9X_SRC "${SNES9X2010_SRC_DIR}/src")
+    set(S9X_COMM "${SNES9X2010_SRC_DIR}/libretro/libretro-common")
+    set(S9X_C
+        "${S9X_SRC}/apu.c"
+        "${S9X_SRC}/hdpack.c"
+        "${S9X_SRC}/bsx.c"
+        "${S9X_SRC}/bsflash.c"
+        "${S9X_SRC}/c4emu.c"
+        "${S9X_SRC}/cheats.c"
+        "${S9X_SRC}/controls.c"
+        "${S9X_SRC}/cpu.c"
+        "${S9X_SRC}/cpuexec.c"
+        "${S9X_SRC}/dsp.c"
+        "${S9X_SRC}/fxemu.c"
+        "${S9X_SRC}/fxhires.c"
+        "${S9X_SRC}/globals.c"
+        "${S9X_SRC}/memmap.c"
+        "${S9X_SRC}/obc1.c"
+        "${S9X_SRC}/msu1.c"
+        "${S9X_SRC}/msu1_pack.c"
+        "${S9X_SRC}/ppu.c"
+        "${S9X_SRC}/sa1.c"
+        "${S9X_SRC}/sdd1.c"
+        "${S9X_SRC}/seta.c"
+        "${S9X_SRC}/snapshot.c"
+        "${S9X_SRC}/spc7110.c"
+        "${S9X_SRC}/srtc.c"
+        "${S9X_SRC}/tile.c"
+        "${S9X_SRC}/hwregisters.c"
+        "${SNES9X2010_SRC_DIR}/filter/snes_ntsc.c"
+        "${SNES9X2010_SRC_DIR}/libretro/libretro.c"
+        "${S9X_COMM}/streams/memory_stream.c"
+        "${S9X_COMM}/rthreads/rthreads.c"
+        "${S9X_COMM}/rthreads/retro_eventcount.c"
     )
-    add_library(bsnes_mercury_performance_libretro ${RAG_LIB_TYPE}
-        "${BSNES_SRC_DIR}/libco/libco.c"
-        ${BS_CXX}
-    )
-    target_include_directories(bsnes_mercury_performance_libretro PRIVATE
+    if(NOT RAG_CORE_STATIC)
+        list(APPEND S9X_C
+            "${S9X_COMM}/formats/png/rpng.c"
+            "${S9X_COMM}/formats/png/rpng_encode.c"
+            "${S9X_COMM}/formats/png/rpng_apng.c"
+            "${S9X_COMM}/file/rpng_file.c"
+            "${S9X_COMM}/features/features_cpu.c"
+            "${S9X_COMM}/formats/image_transfer.c"
+            "${S9X_COMM}/formats/webp/rwebp.c"
+            "${S9X_COMM}/formats/vp8/rvp8.c"
+            "${S9X_COMM}/formats/dds/rdds.c"
+            "${S9X_COMM}/streams/trans_stream.c"
+            "${S9X_COMM}/streams/trans_stream_pipe.c"
+            "${S9X_COMM}/streams/trans_stream_deflate.c"
+            "${S9X_COMM}/encodings/encoding_deflate.c"
+            "${S9X_COMM}/encodings/encoding_crc32.c"
+            "${S9X_COMM}/streams/interface_stream.c"
+            "${S9X_COMM}/streams/rzip_stream.c"
+            "${S9X_COMM}/compat/compat_posix_string.c"
+            "${S9X_COMM}/compat/compat_strcasestr.c"
+            "${S9X_COMM}/compat/compat_snprintf.c"
+            "${S9X_COMM}/compat/compat_strl.c"
+            "${S9X_COMM}/compat/fopen_utf8.c"
+            "${S9X_COMM}/encodings/encoding_utf.c"
+            "${S9X_COMM}/file/file_path.c"
+            "${S9X_COMM}/file/file_path_io.c"
+            "${S9X_COMM}/memmap/memalign.c"
+            "${S9X_COMM}/streams/file_stream.c"
+            "${S9X_COMM}/streams/file_stream_transforms.c"
+            "${S9X_COMM}/string/stdstring.c"
+            "${S9X_COMM}/string/rstrtod.c"
+            "${S9X_COMM}/time/rtime.c"
+            "${S9X_COMM}/vfs/vfs_implementation.c"
+            "${S9X_COMM}/vfs/vfs_hybrid.c"
+            "${S9X_COMM}/file/retro_dirent.c"
+        )
+    endif()
+    add_library(snes9x2010_libretro ${RAG_LIB_TYPE} ${S9X_C})
+    target_include_directories(snes9x2010_libretro PRIVATE
         "${GIZLET_INCLUDE_DIR}"
-        "${BSNES_SRC_DIR}"
-        "${BSNES_SRC_DIR}/libco"
-        "${BS_SFC}"
+        "${SNES9X2010_SRC_DIR}/libretro"
+        "${S9X_SRC}"
+        "${S9X_COMM}/include"
     )
-    target_compile_definitions(bsnes_mercury_performance_libretro PRIVATE
+    target_compile_definitions(snes9x2010_libretro PRIVATE
         __LIBRETRO__
-        PROFILE_PERFORMANCE
-        SFC_LAGFIX
-        STDC_HEADERS
-        __STDC_LIMIT_MACROS
+        HAVE_RPNG
+        HAVE_RWEBP
+        HAVE_RDDS
+        HAVE_THREADS
         NDEBUG
         GIT_VERSION="-rag"
     )
     if(RAG_CORE_STATIC)
-        target_compile_definitions(bsnes_mercury_performance_libretro PRIVATE STATIC_LINKING)
+        target_compile_definitions(snes9x2010_libretro PRIVATE STATIC_LINKING)
     else()
-        set_target_properties(bsnes_mercury_performance_libretro PROPERTIES PREFIX "")
+        set_target_properties(snes9x2010_libretro PROPERTIES PREFIX "")
     endif()
-    if(APPLE)
-        target_compile_definitions(bsnes_mercury_performance_libretro PRIVATE HAVE_POSIX_MEMALIGN)
-    endif()
-    if(WIN32)
-        target_compile_definitions(bsnes_mercury_performance_libretro PRIVATE NOMINMAX)
-        target_link_libraries(bsnes_mercury_performance_libretro PRIVATE ws2_32)
-    elseif(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
-        target_link_libraries(bsnes_mercury_performance_libretro PRIVATE dl)
-    endif()
-    if(NOT MSVC)
-        target_compile_options(bsnes_mercury_performance_libretro PRIVATE
-            $<$<COMPILE_LANGUAGE:C>:-O3>
-            $<$<COMPILE_LANGUAGE:CXX>:-O3 -std=c++11 -Wno-sign-compare -Wno-unused-variable -Wno-unused-function -Wno-uninitialized -Wno-strict-aliasing>
+    if(MSVC)
+        target_compile_definitions(snes9x2010_libretro PRIVATE
+            INLINE=_inline
+            WIN32
+            _WINDOWS
+            _USRDLL
+            FRONTEND_SUPPORTS_RGB565
+        )
+        target_compile_options(snes9x2010_libretro PRIVATE
+            /O2 /utf-8 /wd4018 /wd4146 /wd4244 /wd4267 /wd4996
         )
     else()
-        target_compile_options(bsnes_mercury_performance_libretro PRIVATE
-            $<$<COMPILE_LANGUAGE:C>:/O2 /std:c11 /utf-8 /wd4244 /wd4267 /wd4996 /wd4146>
-            $<$<COMPILE_LANGUAGE:CXX>:/O2 /utf-8 /EHsc /wd4244 /wd4267 /wd4996 /wd4146 /wd4566>
+        target_compile_definitions(snes9x2010_libretro PRIVATE INLINE=inline)
+        target_compile_options(snes9x2010_libretro PRIVATE
+            -O3 -fno-strict-aliasing -Wno-sign-compare -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function
         )
     endif()
     if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT RAG_CORE_STATIC)
-        target_link_options(bsnes_mercury_performance_libretro PRIVATE
-            "-Wl,-version-script=${BSNES_SRC_DIR}/target-libretro/link.T"
+        target_link_libraries(snes9x2010_libretro PRIVATE pthread)
+        target_link_options(snes9x2010_libretro PRIVATE
+            "-Wl,-version-script=${SNES9X2010_SRC_DIR}/libretro/link.T"
             "-Wl,--no-undefined"
         )
     endif()

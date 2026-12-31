@@ -13,7 +13,7 @@ Coexists independently alongside `io.gizlet.runtime-retroarch` while sharing `/s
 | NES / FC | `nestopia` | `.nes`, `.fds`, `.unf`, `.unif` | GPL-2.0-or-later |
 | GB / GBC | `gambatte` | `.gb`, `.gbc` | GPL-2.0-or-later |
 | GBA | `mgba` | `.gba` | MPL-2.0 |
-| SNES / SFC | `bsnes_mercury_performance` | `.sfc`, `.smc` | GPL-3.0-or-later |
+| SNES / SFC | `snes9x2010` | `.sfc`, `.smc` (also accepts legacy `--core bsnes_mercury_performance`) | Non-commercial |
 | PCE / TG-16 / PCE-CD | `beetle_pce_fast` | `.pce`, `.ccd`, `.cue` (`--core beetle_pce_fast`, user `syscard3.pce`) | GPL-2.0-or-later |
 | WS / WSC | `beetle_wswan` | `.ws`, `.wsc` | GPL-2.0-or-later |
 

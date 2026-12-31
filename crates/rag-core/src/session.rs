@@ -7,7 +7,7 @@ use crate::libretro::{LayerFrame, LibretroCore, VideoFrame};
 use crate::replay::{write_png_rgba, ReplayPlayback, ReplayRecorder, SEGMENT_FRAMES};
 use crate::rewind::RewindBuffer;
 use crate::rom::LoadedRom;
-use crate::saves::{now_unix, DisplayModeId, GameMeta, RagConfig, SaveStore};
+use crate::saves::{now_unix, DisplayModeId, GameMeta, RagConfig, SaveStore, MANUAL_SLOTS};
 use crate::wsola::{StereoResampler, WsolaStretcher, OUTPUT_SAMPLE_RATE};
 use std::path::{Path, PathBuf};
 
@@ -157,6 +157,8 @@ pub struct EmulatorSession {
     /// Live snapshot saved before entering RewindScrub or Replay so cancel/shutdown never rolls back progress.
     scrub_guard: LiveSnapshotGuard,
     replay_guard: LiveSnapshotGuard,
+    /// Set if archiving an incompatible legacy state fails so auto-save / meta updates never clobber it.
+    auto_save_locked: bool,
     pub scrub_index: usize,
 }
 
@@ -446,10 +448,39 @@ impl EmulatorSession {
         session_display_mode: Option<DisplayModeId>,
     ) -> Result<Self, String> {
         let config = store.load_config(core_id);
+        let prev_core = store
+            .read_raw_meta()
+            .map(|m| m.core)
+            .filter(|c| !c.is_empty());
+        let mut auto_save_locked = false;
+        if let Some(prev) = prev_core.as_deref() {
+            if prev != core_id.canonical_name() {
+                let all_slots: Vec<usize> = (0..=MANUAL_SLOTS).collect();
+                match store.archive_states_for_core(prev, &all_slots) {
+                    Ok(Some(dir)) => {
+                        eprintln!(
+                            "[RAG] core changed ({prev} -> {}); archived legacy save states to {} and starting from battery SRAM",
+                            core_id.canonical_name(),
+                            dir.display()
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!(
+                            "[RAG] warning: failed archiving legacy {prev} save states ({e}); disabling auto-save to preserve them"
+                        );
+                        auto_save_locked = true;
+                    }
+                }
+            }
+        }
+
         let mut meta = store.load_meta(&rom.stem, core_id);
         meta.launch_count = meta.launch_count.saturating_add(1);
         meta.last_played_unix = now_unix();
-        let _ = store.save_meta(&meta);
+        if !auto_save_locked {
+            let _ = store.save_meta(&meta);
+        }
 
         // Apply initial core variables before load_game.
         if core_id == CoreId::Nestopia {
@@ -482,16 +513,18 @@ impl EmulatorSession {
         )?;
 
         // Restore RetroArch-compatible `/save/saves/<stem>.srm` battery SRAM and `.rtc` clock data.
+        let sram_initial = store.load_sram();
         let mut last_sram_hash = 0u64;
-        if let Some(sram) = store.load_sram() {
-            if core.write_sram(&sram) {
-                last_sram_hash = fnv1a_64(&sram);
+        if let Some(ref sram) = sram_initial {
+            if core.write_sram(sram) {
+                last_sram_hash = fnv1a_64(sram);
             }
         }
+        let rtc_initial = store.load_rtc();
         let mut last_rtc_hash = 0u64;
-        if let Some(rtc) = store.load_rtc() {
-            if core.write_rtc(&rtc) {
-                last_rtc_hash = fnv1a_64(&rtc);
+        if let Some(ref rtc) = rtc_initial {
+            if core.write_rtc(rtc) {
+                last_rtc_hash = fnv1a_64(rtc);
             }
         }
 
@@ -501,10 +534,45 @@ impl EmulatorSession {
             core.apply_cheats(&cheats.to_core_pairs());
         }
 
-        // Auto-resume from `/save/states/auto.state` when enabled.
-        if allow_auto_resume && config.auto_resume {
+        // Auto-resume from `/save/states/auto.state` when enabled. If the core rejects an
+        // unrecognized/incompatible state (e.g. an orphaned state without meta.json), archive it
+        // explicitly instead of letting shutdown_save silently overwrite it, then reset cleanly
+        // back to battery SRAM.
+        if allow_auto_resume && config.auto_resume && !auto_save_locked {
             if let Some(auto_state) = store.read_slot(0) {
-                let _ = core.unserialize(&auto_state);
+                if !core.unserialize(&auto_state) {
+                    match store.archive_states_for_core("incompatible", &[0]) {
+                        Ok(Some(dir)) => {
+                            eprintln!(
+                                "[RAG] warning: {} rejected states/auto.state; archived incompatible state to {} and restarting from battery SRAM",
+                                core_id.canonical_name(),
+                                dir.display()
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            eprintln!(
+                                "[RAG] warning: {} rejected states/auto.state and archiving failed ({e}); disabling auto-save to preserve it",
+                                core_id.canonical_name()
+                            );
+                            auto_save_locked = true;
+                        }
+                    }
+                    core.reset();
+                    if let Some(ref sram) = sram_initial {
+                        if core.write_sram(sram) {
+                            last_sram_hash = fnv1a_64(sram);
+                        }
+                    }
+                    if let Some(ref rtc) = rtc_initial {
+                        if core.write_rtc(rtc) {
+                            last_rtc_hash = fnv1a_64(rtc);
+                        }
+                    }
+                    if !cheats.entries.is_empty() {
+                        core.apply_cheats(&cheats.to_core_pairs());
+                    }
+                }
             }
         }
 
@@ -545,6 +613,7 @@ impl EmulatorSession {
             last_rtc_hash,
             scrub_guard: LiveSnapshotGuard::default(),
             replay_guard: LiveSnapshotGuard::default(),
+            auto_save_locked,
             scrub_index: 0,
         })
     }
@@ -987,7 +1056,7 @@ impl EmulatorSession {
                         self.last_rtc_hash = h;
                     }
                 }
-                if self.config.auto_resume && self.frame_count > 0 {
+                if self.config.auto_resume && !self.auto_save_locked && self.frame_count > 0 {
                     if let Some(ref st) = self.replay_guard.state {
                         let _ = self.store.write_slot(
                             0,
@@ -1012,7 +1081,7 @@ impl EmulatorSession {
                         self.last_rtc_hash = h;
                     }
                 }
-                if self.config.auto_resume && self.frame_count > 0 {
+                if self.config.auto_resume && !self.auto_save_locked && self.frame_count > 0 {
                     if let Some(ref st) = self.scrub_guard.state {
                         let _ = self.store.write_slot(
                             0,
@@ -1026,7 +1095,7 @@ impl EmulatorSession {
             }
             PlayMode::Live | PlayMode::Paused => {
                 self.flush_sram_if_changed();
-                if self.config.auto_resume && self.frame_count > 0 {
+                if self.config.auto_resume && !self.auto_save_locked && self.frame_count > 0 {
                     let _ = self.save_slot(0);
                 }
             }
@@ -1041,8 +1110,10 @@ impl EmulatorSession {
             self.session_start_unix = now;
         }
         self.meta.last_played_unix = now;
-        if let Err(e) = self.store.save_meta(&self.meta) {
-            eprintln!("[RAG] warning: {e}");
+        if !self.auto_save_locked {
+            if let Err(e) = self.store.save_meta(&self.meta) {
+                eprintln!("[RAG] warning: {e}");
+            }
         }
     }
 
@@ -1090,7 +1161,7 @@ impl EmulatorSession {
             PlayMode::Live | PlayMode::Paused => {}
         }
         self.flush_sram_if_changed();
-        if self.config.auto_resume && self.frame_count > 0 {
+        if self.config.auto_resume && !self.auto_save_locked && self.frame_count > 0 {
             let _ = self.save_slot(0);
         }
         if let Err(e) = self.store.save_config(&self.config) {
@@ -1099,8 +1170,10 @@ impl EmulatorSession {
         let elapsed = now_unix().saturating_sub(self.session_start_unix);
         self.meta.play_seconds = self.meta.play_seconds.saturating_add(elapsed);
         self.meta.last_played_unix = now_unix();
-        if let Err(e) = self.store.save_meta(&self.meta) {
-            eprintln!("[RAG] warning: {e}");
+        if !self.auto_save_locked {
+            if let Err(e) = self.store.save_meta(&self.meta) {
+                eprintln!("[RAG] warning: {e}");
+            }
         }
     }
 }

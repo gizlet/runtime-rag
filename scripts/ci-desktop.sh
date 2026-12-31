@@ -139,7 +139,7 @@ PY
             "gambatte:test.gb" \
             "gambatte:test.gbc" \
             "mgba:test.gba" \
-            "bsnes_mercury_performance:test.sfc" \
+            "snes9x2010:test.sfc" \
             "beetle_pce_fast:test.pce" \
             "beetle_pce_fast:pce_cd/test.cue" \
             "beetle_wswan:test.ws" \

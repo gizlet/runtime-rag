@@ -9,7 +9,7 @@ setup_forky_sysroot "$sysroot" /in/debs
 
 src_root="$sysroot/tmp/core-src"
 mkdir -p "$src_root/nestopia" "$src_root/gambatte" "$src_root/mgba" "$src_root/libinih" \
-         "$src_root/bsnes" "$src_root/pce" "$src_root/wswan" \
+         "$src_root/snes9x2010" "$src_root/pce" "$src_root/wswan" \
          "$src_root/genesis_plus_gx" "$src_root/picodrive" "$src_root/stella2014" \
          "$src_root/mednafen_ngp" "$src_root/handy" "$src_root/mednafen_vb" \
          "$src_root/gw" "$src_root/bluemsx" "$src_root/fake08"
@@ -24,8 +24,8 @@ patch --batch -d "$src_root/gambatte" -p1 --fuzz=0 < /in/patches/gambatte-gizlet
 tar -xJf /in/sources/mgba_0.10.5+dfsg.orig.tar.xz --strip-components=1 -C "$src_root/mgba"
 patch --batch -d "$src_root/mgba" -p1 --fuzz=0 < /in/patches/mgba-gizlet-layers.patch
 
-tar -xJf /in/sources/libretro-bsnes-mercury_094+git20220807.orig.tar.xz --strip-components=1 -C "$src_root/bsnes"
-patch --batch -d "$src_root/bsnes" -p1 --fuzz=0 < /in/patches/bsnes-mercury-gizlet-layers.patch
+tar -xzf /in/sources/snes9x2010-e0696b8c.tar.gz --strip-components=1 -C "$src_root/snes9x2010"
+patch --batch -d "$src_root/snes9x2010" -p1 --fuzz=0 < /in/patches/snes9x2010-gizlet-layers.patch
 
 # Beetle PCE Fast orig tarball has no leading top-level directory (strip_components = 0).
 tar -xzf /in/sources/libretro-beetle-pce-fast_0.9.38.7+git20160609.orig.tar.gz -C "$src_root/pce"
@@ -168,7 +168,7 @@ chroot "$sysroot" /usr/bin/env -i \
                  "$stage/usr/share/doc/gambatte" \
                  "$stage/usr/share/doc/mgba" \
                  "$stage/usr/share/doc/libinih" \
-                 "$stage/usr/share/doc/bsnes-mercury" \
+                 "$stage/usr/share/doc/snes9x2010" \
                  "$stage/usr/share/doc/beetle-pce-fast" \
                  "$stage/usr/share/doc/beetle-wswan" \
                  "$stage/usr/share/doc/genesis-plus-gx" \
@@ -208,13 +208,13 @@ chroot "$sysroot" /usr/bin/env -i \
         install -m 0644 /tmp/core-src/mgba/LICENSE "$stage/usr/share/doc/mgba/copyright"
         install -m 0644 /tmp/core-src/libinih/LICENSE.txt "$stage/usr/share/doc/libinih/copyright"
 
-        # 4. bsnes-mercury Performance (SNES / SFC)
-        make -C /tmp/core-src/bsnes -j"$jobs" platform=unix PROFILE=performance \
-            CPPFLAGS="-I/in/include -O3"
-        strip --strip-unneeded /tmp/core-src/bsnes/bsnes_mercury_performance_libretro.so
-        install -m 0755 /tmp/core-src/bsnes/bsnes_mercury_performance_libretro.so \
-            "$stage/usr/lib/aarch64-linux-gnu/libretro/bsnes_mercury_performance_libretro.so"
-        install -m 0644 /in/licenses/bsnes-mercury-copyright "$stage/usr/share/doc/bsnes-mercury/copyright"
+        # 4. Snes9x 2010 (SNES / SFC)
+        make -C /tmp/core-src/snes9x2010 -f Makefile.libretro -j"$jobs" platform=unix \
+            GIT_VERSION=" rag" CPPFLAGS="-I/in/include -O3"
+        strip --strip-unneeded /tmp/core-src/snes9x2010/snes9x2010_libretro.so
+        install -m 0755 /tmp/core-src/snes9x2010/snes9x2010_libretro.so \
+            "$stage/usr/lib/aarch64-linux-gnu/libretro/snes9x2010_libretro.so"
+        install -m 0644 /tmp/core-src/snes9x2010/LICENSE.txt "$stage/usr/share/doc/snes9x2010/copyright"
 
         # 5. Beetle PCE Fast (PC Engine / TurboGrafx-16 / PCE-CD)
         make -C /tmp/core-src/pce -j"$jobs" platform=unix CPPFLAGS="-I/in/include"

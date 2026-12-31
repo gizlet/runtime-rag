@@ -32,7 +32,7 @@ DEFAULT_CORES = ",".join([
     "nestopia",
     "gambatte",
     "mgba",
-    "bsnes_mercury_performance",
+    "snes9x2010",
     "beetle_pce_fast",
     "beetle_wswan",
     "genesis_plus_gx",
@@ -291,15 +291,8 @@ def main() -> None:
                 inih_lic = cdir / "src" / "third-party" / "inih" / "LICENSE.txt"
                 if inih_lic.is_file():
                     shutil.copy2(inih_lic, licenses_dir / "libinih-BSD-3-Clause.txt")
-            elif name == "bsnes_mercury_performance":
-                for src_name, dst_name in (
-                    ("bsnes-mercury-copyright", "bsnes-mercury-copyright.txt"),
-                    ("GPL-3.0.txt", "GPL-3.0.txt"),
-                    ("LGPL-2.1.txt", "LGPL-2.1.txt"),
-                ):
-                    lic_src = lic_root / src_name
-                    if lic_src.is_file():
-                        shutil.copy2(lic_src, licenses_dir / dst_name)
+            elif name == "snes9x2010" and (cdir / "LICENSE.txt").is_file():
+                shutil.copy2(cdir / "LICENSE.txt", licenses_dir / "snes9x2010-LICENSE.txt")
             elif name == "beetle_pce_fast":
                 for src_name, dst_name in (
                     ("beetle-pce-fast-copyright", "beetle-pce-fast-copyright.txt"),
@@ -372,7 +365,7 @@ def main() -> None:
     cmake_specs = [
         ("nestopia", "NESTOPIA_SRC_DIR", "nestopia_libretro"),
         ("gambatte", "GAMBATTE_SRC_DIR", "gambatte_libretro"),
-        ("bsnes_mercury_performance", "BSNES_SRC_DIR", "bsnes_mercury_performance_libretro"),
+        ("snes9x2010", "SNES9X2010_SRC_DIR", "snes9x2010_libretro"),
         ("beetle_pce_fast", "PCE_SRC_DIR", "mednafen_pce_fast_libretro"),
         ("beetle_wswan", "WSWAN_SRC_DIR", "mednafen_wswan_libretro"),
         ("genesis_plus_gx", "GPGX_SRC_DIR", "genesis_plus_gx_libretro"),

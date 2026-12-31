@@ -1,0 +1,826 @@
+--- a/Makefile.libretro	2026-12-31 06:23:21
++++ b/Makefile.libretro	2026-12-31 07:21:48
+@@ -632,7 +632,7 @@
+ endif
+ 
+ %.o: %.c
+-	$(CC) -c $(OBJOUT)$@ $< $(CFLAGS) $(INCFLAGS)
++	$(CC) -c $(OBJOUT)$@ $< $(CFLAGS) $(CPPFLAGS) $(INCFLAGS)
+ 
+ clean-objs:
+ 	rm -rf $(OBJECTS)
+--- a/libretro/libretro.c	2026-12-31 06:23:21
++++ b/libretro/libretro.c	2026-12-31 07:21:48
+@@ -184,6 +184,7 @@
+ #include <ctype.h>
+ 
+ #include <libretro.h>
++#include "gizlet_layers.h"
+ #include <vfs/vfs.h>
+ #include <streams/file_stream.h>
+ #include <vfs/vfs_hybrid.h>
+@@ -342,6 +343,524 @@
+ static unsigned retro_audio_latency = 0;
+ static bool update_audio_latency = false;
+ 
++/* Gizlet PPU layer separation bridge (include/gizlet_layers.h). */
++int      gizlet_snes_layers_enabled = 0;
++int      gizlet_snes_fallback       = 0;
++uint16_t gizlet_snes_line_backdrop[240];
++uint16_t gizlet_snes_bg_col[4][256 * 240];
++uint8_t  gizlet_snes_bg_z[4][256 * 240];
++uint16_t gizlet_snes_spr_col[256 * 240];
++uint8_t  gizlet_snes_spr_z[256 * 240];
++uint8_t  gizlet_snes_line_valid[240];
++uint8_t  gizlet_snes_line_disable[240];
++uint8_t  gizlet_snes_line_bg3_hud[240];
++
++static gizlet_layer_frame_cb_t gizlet_snes_layer_cb = NULL;
++static uint32_t gizlet_snes_bg_far[256 * 240];
++static uint32_t gizlet_snes_spr_back[256 * 240];
++static uint32_t gizlet_snes_bg_mid[256 * 240];
++static uint32_t gizlet_snes_bg_near[256 * 240];
++static uint32_t gizlet_snes_spr_front[256 * 240];
++static uint32_t gizlet_snes_hud[256 * 240];
++
++void gizlet_snes_begin_frame(void)
++{
++	gizlet_snes_fallback = 0;
++	memset(gizlet_snes_line_valid, 0, sizeof(gizlet_snes_line_valid));
++	memset(gizlet_snes_line_disable, 0, sizeof(gizlet_snes_line_disable));
++	memset(gizlet_snes_line_bg3_hud, 0, sizeof(gizlet_snes_line_bg3_hud));
++}
++
++static INLINE uint32_t gizlet_snes_rgb565_to_rgba(uint16_t c)
++{
++	uint32_t r = (c >> 11) & 0x1Fu;
++	uint32_t g = (c >> 5) & 0x3Fu;
++	uint32_t b = c & 0x1Fu;
++	r = (r << 3) | (r >> 2);
++	g = (g << 2) | (g >> 4);
++	b = (b << 3) | (b >> 2);
++	return 0xFF000000u | (b << 16) | (g << 8) | r;
++}
++
++static void gizlet_snes_poll_layer_cb(retro_environment_t env)
++{
++	gizlet_layer_frame_cb_t cb = NULL;
++	int enabled;
++	if (env && env(RETRO_ENVIRONMENT_GIZLET_SET_LAYER_CALLBACK, &cb))
++		gizlet_snes_layer_cb = cb;
++	else
++		gizlet_snes_layer_cb = NULL;
++	enabled = (gizlet_snes_layer_cb != NULL) ? 1 : 0;
++	if (enabled != gizlet_snes_layers_enabled)
++	{
++		S9xRenderDrain();
++		if (enabled)
++			gizlet_snes_begin_frame();
++		gizlet_snes_layers_enabled = enabled;
++	}
++}
++
++static void gizlet_snes_emit_frame(unsigned width, unsigned height)
++{
++	unsigned active_lines = 0;
++	unsigned disabled_lines = 0;
++	unsigned dy, x;
++	size_t bg_cov[4] = {0, 0, 0, 0};
++	int bg_min_p[4] = {32, 32, 32, 32};
++	int bg_max_p[4] = {-1, -1, -1, -1};
++	int spr_min_p = 32, spr_max_p = -1;
++	size_t spr_cov = 0;
++	size_t bg3_hi_cov = 0;
++	size_t hud_max_px;
++	int bg3_hud_mode;
++	int hud_bg = -1;
++	size_t non_hud_cov[4];
++	int non_hud_max_p[4];
++	int far_bg = -1;
++	int non_hud_bgs = 0;
++	int lowest_bg = -1;
++	int lowest_max_p = 32;
++	int bg_far_uniform = 1;
++	uint32_t first_far = 0;
++	int has_spr_back = 0;
++	int has_bg_mid = 0;
++	int has_bg_near = 0;
++	int has_spr_front = 0;
++	int has_hud = 0;
++	int sandwich_conflict = 0;
++	size_t total_px;
++	gizlet_layer_slice_t slices[6];
++	size_t count = 0;
++	int b;
++
++	if (!gizlet_snes_layer_cb)
++		return;
++	if (gizlet_snes_fallback || width != 256 || height == 0 || height > 240)
++	{
++		gizlet_snes_layer_cb(NULL, 0, 1);
++		return;
++	}
++
++	for (dy = 0; dy < height; dy++)
++	{
++		if (gizlet_snes_line_valid[dy])
++		{
++			active_lines++;
++			if (gizlet_snes_line_disable[dy])
++				disabled_lines++;
++		}
++	}
++	if (active_lines == 0 || disabled_lines == active_lines)
++	{
++		/* Pure blanked frame (e.g. fade-out or boot blank): emit uniform 1x1 black BG_FAR. */
++		gizlet_layer_slice_t blank;
++		gizlet_snes_bg_far[0] = 0xFF000000u;
++		blank.kind        = GIZLET_LAYER_BG_FAR;
++		blank.rgba        = gizlet_snes_bg_far;
++		blank.width       = 1;
++		blank.height      = 1;
++		blank.stride_px   = 1;
++		blank.depth_hint  = -0.60f;
++		blank.cast_shadow = 0;
++		gizlet_snes_layer_cb(&blank, 1, 0);
++		return;
++	}
++
++	/* Gather per-layer statistics across the visible frame.
++	 * Z-buffer stores 32 + p (0 = transparent); Mode 1 BG3 hi-prio HUD has p == 17. */
++	for (dy = 0; dy < height; dy++)
++	{
++		unsigned off;
++		int line_bg3_hud;
++		if (!gizlet_snes_line_valid[dy] || gizlet_snes_line_disable[dy])
++			continue;
++		off = dy * 256;
++		line_bg3_hud = gizlet_snes_line_bg3_hud[dy];
++		for (x = 0; x < 256; x++)
++		{
++			uint8_t sz;
++			for (b = 0; b < 4; b++)
++			{
++				uint8_t bz = gizlet_snes_bg_z[b][off + x];
++				if (bz > 32)
++				{
++					int p = (int)bz - 32;
++					bg_cov[b]++;
++					if (p < bg_min_p[b]) bg_min_p[b] = p;
++					if (p > bg_max_p[b]) bg_max_p[b] = p;
++					if (b == 2 && line_bg3_hud && p == 17) bg3_hi_cov++;
++				}
++			}
++			sz = gizlet_snes_spr_z[off + x];
++			if (sz > 32)
++			{
++				int p = (int)sz - 32;
++				spr_cov++;
++				if (p < spr_min_p) spr_min_p = p;
++				if (p > spr_max_p) spr_max_p = p;
++			}
++		}
++	}
++
++	/* Detect top-priority HUD BG:
++	 * - Mode 1 bg3_priority=1 routes BG3 priority-1 (p == 17) tiles above all sprites/BGs
++	 *   even when BG3 also carries priority-0 (p == 3) background/cloud tiles.
++	 * - Otherwise promote an entire BG whose minimum priority beats all sprites and other BGs. */
++	hud_max_px = (256u * (size_t)height * 45u) / 100u;
++	bg3_hud_mode = (bg3_hi_cov > 0 && bg3_hi_cov < hud_max_px) ? 1 : 0;
++	if (!bg3_hud_mode)
++	{
++		for (b = 3; b >= 0; b--)
++		{
++			int max_other = spr_max_p;
++			int o;
++			if (bg_cov[b] == 0)
++				continue;
++			for (o = 0; o < 4; o++)
++			{
++				if (o != b && bg_cov[o] > 0 && bg_max_p[o] > max_other)
++					max_other = bg_max_p[o];
++			}
++			if (bg_min_p[b] > max_other && bg_cov[b] < hud_max_px)
++			{
++				hud_bg = b;
++				break;
++			}
++		}
++	}
++
++	/* Recompute non-HUD coverage/max priority per BG so Mode 1 mixed BG3 (p == 3)
++	 * can still be promoted to BG_FAR after its p == 17 tiles are routed to HUD. */
++	for (b = 0; b < 4; b++)
++	{
++		non_hud_cov[b]   = bg_cov[b];
++		non_hud_max_p[b] = bg_max_p[b];
++	}
++	if (hud_bg >= 0)
++	{
++		non_hud_cov[hud_bg]   = 0;
++		non_hud_max_p[hud_bg] = -1;
++	}
++	else if (bg3_hud_mode)
++	{
++		non_hud_cov[2]   = 0;
++		non_hud_max_p[2] = -1;
++		for (dy = 0; dy < height; dy++)
++		{
++			unsigned off;
++			int line_bg3_hud;
++			if (!gizlet_snes_line_valid[dy] || gizlet_snes_line_disable[dy])
++				continue;
++			off = dy * 256;
++			line_bg3_hud = gizlet_snes_line_bg3_hud[dy];
++			for (x = 0; x < 256; x++)
++			{
++				uint8_t bz = gizlet_snes_bg_z[2][off + x];
++				int p;
++				if (bz <= 32)
++					continue;
++				p = (int)bz - 32;
++				if (line_bg3_hud && p == 17)
++					continue;
++				non_hud_cov[2]++;
++				if (p > non_hud_max_p[2])
++					non_hud_max_p[2] = p;
++			}
++		}
++	}
++
++	/* Optionally promote the lowest-priority non-HUD BG into BG_FAR when >= 2 BGs are active
++	 * and no sprite or other non-HUD BG pixel overlaps at equal or lower priority. */
++	for (b = 0; b < 4; b++)
++	{
++		if (non_hud_cov[b] == 0)
++			continue;
++		non_hud_bgs++;
++		if (non_hud_max_p[b] < lowest_max_p)
++		{
++			lowest_max_p = non_hud_max_p[b];
++			lowest_bg = b;
++		}
++	}
++	if (non_hud_bgs >= 2 && lowest_bg >= 0)
++	{
++		int occludes_other = 0;
++		for (dy = 0; dy < height && !occludes_other; dy++)
++		{
++			unsigned off;
++			int line_bg3_hud;
++			if (!gizlet_snes_line_valid[dy] || gizlet_snes_line_disable[dy])
++				continue;
++			off = dy * 256;
++			line_bg3_hud = gizlet_snes_line_bg3_hud[dy];
++			for (x = 0; x < 256; x++)
++			{
++				uint8_t bz = gizlet_snes_bg_z[lowest_bg][off + x];
++				uint8_t sz;
++				int bp_p, o;
++				if (bz <= 32)
++					continue;
++				bp_p = (int)bz - 32;
++				if (bg3_hud_mode && lowest_bg == 2 && line_bg3_hud && bp_p == 17)
++					continue;
++				sz = gizlet_snes_spr_z[off + x];
++				if (sz > 32 && bp_p >= ((int)sz - 32))
++				{
++					occludes_other = 1;
++					break;
++				}
++				for (o = 0; o < 4; o++)
++				{
++					uint8_t oz;
++					int op_p;
++					if (o == hud_bg || o == lowest_bg)
++						continue;
++					oz = gizlet_snes_bg_z[o][off + x];
++					if (oz <= 32)
++						continue;
++					op_p = (int)oz - 32;
++					if (bg3_hud_mode && o == 2 && line_bg3_hud && op_p == 17)
++						continue;
++					if (bp_p >= op_p)
++					{
++						occludes_other = 1;
++						break;
++					}
++				}
++				if (occludes_other)
++					break;
++			}
++		}
++		if (!occludes_other)
++			far_bg = lowest_bg;
++	}
++
++	total_px = 256u * (size_t)height;
++	memset(gizlet_snes_spr_back,  0, total_px * sizeof(uint32_t));
++	memset(gizlet_snes_bg_mid,    0, total_px * sizeof(uint32_t));
++	memset(gizlet_snes_bg_near,   0, total_px * sizeof(uint32_t));
++	memset(gizlet_snes_spr_front, 0, total_px * sizeof(uint32_t));
++	memset(gizlet_snes_hud,       0, total_px * sizeof(uint32_t));
++
++	/* Per-pixel exact ordering across BG_FAR < SPR_BACK < BG_MID < BG_NEAR < SPR_FRONT < HUD.
++	 * If a 3-way sandwich (BG_NEAR > SPR >= BG_MID) occurs on any overlapping pixel, fall back
++	 * cleanly to exact 2D rendering for that frame. */
++	for (dy = 0; dy < height && !sandwich_conflict; dy++)
++	{
++		unsigned off = dy * 256;
++		int valid = gizlet_snes_line_valid[dy] && !gizlet_snes_line_disable[dy];
++		int line_bg3_hud = gizlet_snes_line_bg3_hud[dy];
++		uint32_t line_bd_rgba = valid ? gizlet_snes_rgb565_to_rgba(gizlet_snes_line_backdrop[dy]) : 0xFF000000u;
++
++		for (x = 0; x < 256; x++)
++		{
++			uint32_t far_rgba = line_bd_rgba;
++			int has_win_bg = 0, has_second_bg = 0;
++			uint16_t win_bg_col = 0, second_bg_col = 0;
++			int win_bg_p = -1, second_bg_p = -1;
++			uint8_t sz;
++			int sp_p;
++
++			if (valid && far_bg >= 0)
++			{
++				uint8_t fz = gizlet_snes_bg_z[far_bg][off + x];
++				if (fz > 32 && !(bg3_hud_mode && far_bg == 2 && line_bg3_hud && ((int)fz - 32) == 17))
++					far_rgba = gizlet_snes_rgb565_to_rgba(gizlet_snes_bg_col[far_bg][off + x]);
++			}
++			if (dy == 0 && x == 0)
++				first_far = far_rgba;
++			else if (bg_far_uniform && far_rgba != first_far)
++				bg_far_uniform = 0;
++			gizlet_snes_bg_far[off + x] = far_rgba;
++
++			if (!valid)
++				continue;
++
++			if (bg3_hud_mode && line_bg3_hud)
++			{
++				uint8_t hz = gizlet_snes_bg_z[2][off + x];
++				if (hz > 32 && ((int)hz - 32) == 17)
++				{
++					gizlet_snes_hud[off + x] = gizlet_snes_rgb565_to_rgba(gizlet_snes_bg_col[2][off + x]);
++					has_hud = 1;
++				}
++			}
++			else if (hud_bg >= 0)
++			{
++				uint8_t hz = gizlet_snes_bg_z[hud_bg][off + x];
++				if (hz > 32)
++				{
++					gizlet_snes_hud[off + x] = gizlet_snes_rgb565_to_rgba(gizlet_snes_bg_col[hud_bg][off + x]);
++					has_hud = 1;
++				}
++			}
++
++			for (b = 0; b < 4; b++)
++			{
++				uint8_t bz;
++				int p;
++				if (b == hud_bg || b == far_bg)
++					continue;
++				bz = gizlet_snes_bg_z[b][off + x];
++				if (bz <= 32)
++					continue;
++				p = (int)bz - 32;
++				if (bg3_hud_mode && b == 2 && line_bg3_hud && p == 17)
++					continue;
++				if (p > win_bg_p)
++				{
++					second_bg_p   = win_bg_p;
++					second_bg_col = win_bg_col;
++					has_second_bg = has_win_bg;
++					win_bg_p      = p;
++					win_bg_col    = gizlet_snes_bg_col[b][off + x];
++					has_win_bg    = 1;
++				}
++				else if (p > second_bg_p)
++				{
++					second_bg_p   = p;
++					second_bg_col = gizlet_snes_bg_col[b][off + x];
++					has_second_bg = 1;
++				}
++			}
++
++			sz = gizlet_snes_spr_z[off + x];
++			sp_p = (sz > 32) ? ((int)sz - 32) : -1;
++
++			if (sz > 32 && has_win_bg && has_second_bg && win_bg_p > sp_p && sp_p >= second_bg_p)
++			{
++				sandwich_conflict = 1;
++				break;
++			}
++
++			if (has_win_bg)
++			{
++				uint32_t bg_rgba = gizlet_snes_rgb565_to_rgba(win_bg_col);
++				/* Route high-priority BG pixels (p >= 14, i.e. above OBJ2 = 12) or BG pixels
++				 * occluding a sprite into BG_NEAR, preserving occluded second_bg in BG_MID. */
++				if ((sz > 32 && win_bg_p > sp_p) || (win_bg_p >= 14 && spr_cov > 0 && non_hud_bgs >= 2))
++				{
++					gizlet_snes_bg_near[off + x] = bg_rgba;
++					has_bg_near = 1;
++					if (has_second_bg)
++					{
++						gizlet_snes_bg_mid[off + x] = gizlet_snes_rgb565_to_rgba(second_bg_col);
++						has_bg_mid = 1;
++					}
++				}
++				else
++				{
++					gizlet_snes_bg_mid[off + x] = bg_rgba;
++					has_bg_mid = 1;
++				}
++			}
++
++			if (sz > 32)
++			{
++				uint32_t spr_rgba = gizlet_snes_rgb565_to_rgba(gizlet_snes_spr_col[off + x]);
++				if (has_win_bg && win_bg_p > sp_p)
++				{
++					gizlet_snes_spr_back[off + x] = spr_rgba;
++					has_spr_back = 1;
++				}
++				else
++				{
++					gizlet_snes_spr_front[off + x] = spr_rgba;
++					has_spr_front = 1;
++				}
++			}
++		}
++	}
++
++	if (sandwich_conflict)
++	{
++		gizlet_snes_layer_cb(NULL, 0, 1);
++		return;
++	}
++
++	slices[count].kind = GIZLET_LAYER_BG_FAR;
++	if (bg_far_uniform)
++	{
++		gizlet_snes_bg_far[0]   = first_far;
++		slices[count].rgba      = gizlet_snes_bg_far;
++		slices[count].width     = 1;
++		slices[count].height    = 1;
++		slices[count].stride_px = 1;
++	}
++	else
++	{
++		slices[count].rgba      = gizlet_snes_bg_far;
++		slices[count].width     = 256;
++		slices[count].height    = (uint16_t)height;
++		slices[count].stride_px = 256;
++	}
++	slices[count].depth_hint  = -0.60f;
++	slices[count].cast_shadow = 0;
++	count++;
++
++	if (has_spr_back)
++	{
++		slices[count].kind        = GIZLET_LAYER_SPR_BACK;
++		slices[count].rgba        = gizlet_snes_spr_back;
++		slices[count].width       = 256;
++		slices[count].height      = (uint16_t)height;
++		slices[count].stride_px   = 256;
++		slices[count].depth_hint  = -0.15f;
++		slices[count].cast_shadow = 0;
++		count++;
++	}
++
++	if (has_bg_mid)
++	{
++		slices[count].kind        = GIZLET_LAYER_BG_MID;
++		slices[count].rgba        = gizlet_snes_bg_mid;
++		slices[count].width       = 256;
++		slices[count].height      = (uint16_t)height;
++		slices[count].stride_px   = 256;
++		slices[count].depth_hint  = 0.12f;
++		slices[count].cast_shadow = 1;
++		count++;
++	}
++
++	if (has_bg_near)
++	{
++		slices[count].kind        = GIZLET_LAYER_BG_NEAR;
++		slices[count].rgba        = gizlet_snes_bg_near;
++		slices[count].width       = 256;
++		slices[count].height      = (uint16_t)height;
++		slices[count].stride_px   = 256;
++		slices[count].depth_hint  = 0.35f;
++		slices[count].cast_shadow = 1;
++		count++;
++	}
++
++	if (has_spr_front)
++	{
++		slices[count].kind        = GIZLET_LAYER_SPR_FRONT;
++		slices[count].rgba        = gizlet_snes_spr_front;
++		slices[count].width       = 256;
++		slices[count].height      = (uint16_t)height;
++		slices[count].stride_px   = 256;
++		slices[count].depth_hint  = 0.55f;
++		slices[count].cast_shadow = 1;
++		count++;
++	}
++
++	if (has_hud)
++	{
++		slices[count].kind        = GIZLET_LAYER_HUD;
++		slices[count].rgba        = gizlet_snes_hud;
++		slices[count].width       = 256;
++		slices[count].height      = (uint16_t)height;
++		slices[count].stride_px   = 256;
++		slices[count].depth_hint  = 0.0f;
++		slices[count].cast_shadow = 0;
++		count++;
++	}
++
++	gizlet_snes_layer_cb(slices, count, 0);
++}
++
+ extern s9xcommand_t keymap[1024];
+ bool overclock_cycles = false;
+ extern int fx_cycle_accuracy; /* fxemu.c SuperFX cycle-cost toggle */
+@@ -919,6 +1438,7 @@
+ 	*/
+ 	vfs_hybrid_init(environ_cb, NULL);
+ #endif
++	gizlet_snes_poll_layer_cb(environ_cb);
+ }
+ 
+ void retro_get_system_info(struct retro_system_info *info)
+@@ -1568,6 +2088,8 @@
+ 	retro_audio_buff_underrun  = false;
+ 	retro_audio_latency        = 0;
+ 	update_audio_latency       = false;
++	gizlet_snes_layers_enabled = 0;
++	gizlet_snes_layer_cb       = NULL;
+ }
+ 
+ void retro_reset (void)
+@@ -1576,6 +2098,7 @@
+ 	   thrown away.  A frame boundary has normally emptied the queue
+ 	   already; this does not rely on that. */
+ 	S9xRenderDrain();
++	gizlet_snes_begin_frame();
+ 	S9xSoftReset();
+ }
+ 
+@@ -1855,6 +2378,7 @@
+ 	bool okay = false;
+ 	bool updated = false;
+ 
++	gizlet_snes_poll_layer_cb(environ_cb);
+ 	S9xHdPackFrameBegin();
+ 
+ 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+@@ -2509,6 +3033,14 @@
+ 
+ void S9xDeinitUpdate(int width, int height)
+ {
++	if (gizlet_snes_layers_enabled && IPPU.RenderThisFrame)
++	{
++		if (snes_ntsc_filter || S9xHdPackActive() || S9xFxHiresOn)
++			gizlet_snes_layer_cb(NULL, 0, 1);
++		else
++			gizlet_snes_emit_frame((unsigned)width, (unsigned)height);
++	}
++
+ 	if (!IPPU.RenderThisFrame)
+ 		video_cb(NULL, width, height, GFX.Pitch);
+ 	else if (snes_ntsc_filter)
+--- a/src/cpuexec.c	2026-12-31 06:23:21
++++ b/src/cpuexec.c	2026-12-31 07:21:48
+@@ -183,6 +183,9 @@
+ #include "cpuops.h"
+ #include "dma.h"
+ #include "apu.h"
++
++extern int  gizlet_snes_layers_enabled;
++extern void gizlet_snes_begin_frame(void);
+ #include "fxinst.h"
+ #include "fxemu.h"
+ #include "spc7110.h"
+@@ -1195,6 +1198,11 @@
+ 	PPU.MosaicStart = 0;
+ 	PPU.RecomputeClipWindows = TRUE;
+ 	IPPU.PreviousLine = IPPU.CurrentLine = 0;
++	if (gizlet_snes_layers_enabled && (!GFX.DoInterlace || !GFX.InterlaceFrame))
++	{
++		S9xRenderDrain();
++		gizlet_snes_begin_frame();
++	}
+ #if defined(HAVE_THREADS)
+ 	if (IPPU.RenderThisFrame)
+ 		S9xRenderFrameBegin();
+--- a/src/port.h	2026-12-31 06:23:21
++++ b/src/port.h	2026-12-31 07:42:20
+@@ -198,7 +198,9 @@
+ #endif
+ 
+ #ifdef _MSC_VER
++#if _MSC_VER < 1900
+ #define snprintf _snprintf
++#endif
+ #define strcasecmp _stricmp
+ #define strncasecmp _strnicmp
+ #elif defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__)
+--- a/src/ppu.c	2026-12-31 06:23:21
++++ b/src/ppu.c	2026-12-31 07:21:48
+@@ -207,6 +207,17 @@
+ #include "cpuexec.h"
+ #include "fxhires.h"
+ 
++extern int      gizlet_snes_layers_enabled;
++extern int      gizlet_snes_fallback;
++extern uint16_t gizlet_snes_line_backdrop[240];
++extern uint16_t gizlet_snes_bg_col[4][256 * 240];
++extern uint8_t  gizlet_snes_bg_z[4][256 * 240];
++extern uint16_t gizlet_snes_spr_col[256 * 240];
++extern uint8_t  gizlet_snes_spr_z[256 * 240];
++extern uint8_t  gizlet_snes_line_valid[240];
++extern uint8_t  gizlet_snes_line_disable[240];
++extern uint8_t  gizlet_snes_line_bg3_hud[240];
++
+ extern uint8_t	*HDMAMemPointers[8];
+ 
+ extern struct SLineData			LineData[240];
+@@ -2830,6 +2841,165 @@
+ 	PPU.RangeTimeOver |= flags;
+ }
+ 
++static void gizlet_snes_capture_span (void)
++{
++	struct SRenderRegs *regs = (struct SRenderRegs *) S9xCurRenderRegs;
++	uint32_t y0 = regs->StartY;
++	uint32_t y1 = regs->EndY;
++	uint32_t y, rows;
++
++	if (y0 > y1 || y1 >= 240)
++		return;
++	rows = y1 - y0 + 1;
++
++	if (regs->ForcedBlanking)
++	{
++		for (y = y0; y <= y1; y++)
++		{
++			gizlet_snes_line_valid[y]    = 1;
++			gizlet_snes_line_disable[y]  = 1;
++			gizlet_snes_line_bg3_hud[y]  = 0;
++			gizlet_snes_line_backdrop[y] = 0;
++		}
++		memset(&gizlet_snes_bg_z[0][y0 * 256], 0, rows * 256);
++		memset(&gizlet_snes_bg_z[1][y0 * 256], 0, rows * 256);
++		memset(&gizlet_snes_bg_z[2][y0 * 256], 0, rows * 256);
++		memset(&gizlet_snes_bg_z[3][y0 * 256], 0, rows * 256);
++		memset(&gizlet_snes_spr_z[y0 * 256],   0, rows * 256);
++		return;
++	}
++
++	if (gizlet_snes_fallback)
++		return;
++
++	if (regs->BGMode >= 5 || regs->PseudoHires || regs->DoInterlace || regs->Interlace
++			|| regs->RenderedScreenWidth != 256 || regs->SFXSpeedupHack || S9xFxHiresOn)
++	{
++		gizlet_snes_fallback = 1;
++		return;
++	}
++
++	/* Check main-screen color clip window and active color math. */
++	{
++		int c;
++		int math_window_on = 0;
++		uint32_t covered = 0;
++		const struct ClipData *bd_clip = &IPPU.Clip[0][5];
++
++		for (c = 0; c < bd_clip->Count; c++)
++		{
++			if (!(bd_clip->DrawMode[c] & 1))
++			{
++				gizlet_snes_fallback = 1;
++				return;
++			}
++			if (bd_clip->DrawMode[c] & 2)
++				math_window_on = 1;
++			if (bd_clip->Right[c] > bd_clip->Left[c])
++				covered += (uint32_t)(bd_clip->Right[c] - bd_clip->Left[c]);
++		}
++		if (covered < 256)
++		{
++			gizlet_snes_fallback = 1;
++			return;
++		}
++
++		if (math_window_on)
++		{
++			uint8_t cgwsel  = S9xRenderFillRAM(0x2130);
++			uint8_t cgadsub = S9xRenderFillRAM(0x2131);
++			uint8_t tm      = S9xRenderFillRAM(0x212c);
++			uint8_t ts      = S9xRenderFillRAM(0x212d);
++			uint8_t active_math = (uint8_t)(cgadsub & 0x3f) & (uint8_t)((tm & 0x1f) | 0x20);
++			if (active_math)
++			{
++				int halve = (cgadsub & 0x40) != 0;
++				if (cgwsel & 0x02)
++				{
++					if ((ts & 0x1f) != 0 || regs->FixedColour != 0 || halve)
++					{
++						gizlet_snes_fallback = 1;
++						return;
++					}
++				}
++				else if (regs->FixedColour != 0 || halve)
++				{
++					gizlet_snes_fallback = 1;
++					return;
++				}
++			}
++		}
++	}
++
++	/* Record per-scanline metadata and brightness-scaled RGB565 backdrop color. */
++	{
++		uint8_t bg3_hud = (regs->BGMode == 1 && regs->BG3Priority) ? 1 : 0;
++		uint16_t bd = regs->ScreenColors[0];
++		for (y = y0; y <= y1; y++)
++		{
++			gizlet_snes_line_valid[y]    = 1;
++			gizlet_snes_line_disable[y]  = 0;
++			gizlet_snes_line_bg3_hud[y]  = bg3_hud;
++			gizlet_snes_line_backdrop[y] = bd;
++		}
++	}
++
++	memset(&gizlet_snes_bg_z[0][y0 * 256], 0, rows * 256);
++	memset(&gizlet_snes_bg_z[1][y0 * 256], 0, rows * 256);
++	memset(&gizlet_snes_bg_z[2][y0 * 256], 0, rows * 256);
++	memset(&gizlet_snes_bg_z[3][y0 * 256], 0, rows * 256);
++	memset(&gizlet_snes_spr_z[y0 * 256],   0, rows * 256);
++
++	/* Render each active main-screen layer independently into 256-stride RGB565+Z buffers. */
++	{
++		uint16_t        *saved_screen   = regs->Screen;
++		uint32_t         saved_ppl      = regs->PPL;
++		uint32_t         saved_real_ppl = regs->RealPPL;
++		uint8_t         *saved_zbuf     = GFX.ZBuffer;
++		uint16_t        *saved_gfx_s    = GFX.S;
++		uint8_t         *saved_gfx_db   = GFX.DB;
++		struct ClipData *saved_clip     = GFX.Clip;
++		uint8_t          saved_tm       = regs->FillRAM[0x2c];
++		uint8_t          saved_cgadsub  = regs->FillRAM[0x31];
++		uint8_t          saved_en_math  = BG.EnableMath;
++		int b;
++
++		regs->PPL           = 256;
++		regs->RealPPL       = 256;
++		regs->FillRAM[0x31] = 0;
++
++		for (b = 0; b < 4; b++)
++		{
++			if (saved_tm & (1u << b))
++			{
++				regs->Screen        = gizlet_snes_bg_col[b];
++				GFX.ZBuffer         = gizlet_snes_bg_z[b];
++				regs->FillRAM[0x2c] = (uint8_t)(1u << b);
++				RenderScreen(FALSE);
++			}
++		}
++
++		if (saved_tm & 0x10u)
++		{
++			regs->Screen        = gizlet_snes_spr_col;
++			GFX.ZBuffer         = gizlet_snes_spr_z;
++			regs->FillRAM[0x2c] = 0x10u;
++			RenderScreen(FALSE);
++		}
++
++		regs->Screen        = saved_screen;
++		regs->PPL           = saved_ppl;
++		regs->RealPPL       = saved_real_ppl;
++		GFX.ZBuffer         = saved_zbuf;
++		GFX.S               = saved_gfx_s;
++		GFX.DB              = saved_gfx_db;
++		GFX.Clip            = saved_clip;
++		regs->FillRAM[0x2c] = saved_tm;
++		regs->FillRAM[0x31] = saved_cgadsub;
++		BG.EnableMath       = saved_en_math;
++	}
++}
++
+ static void S9xRenderSpan (void)
+ {
+ 	/* clip and Offset are referenced from inside the
+@@ -2898,6 +3068,9 @@
+ 		for ( l = S9xCurRenderRegs->StartY; l <= S9xCurRenderRegs->EndY; l++, GFX.S += S9xCurRenderRegs->PPL)
+ 			memset(GFX.S, 0, S9xCurRenderRegs->RenderedScreenWidth * sizeof(uint16_t));
+ 	}
++
++	if (gizlet_snes_layers_enabled)
++		gizlet_snes_capture_span();
+ }
+ 
+ void S9xApplyRenderUpdates(size_t upto);

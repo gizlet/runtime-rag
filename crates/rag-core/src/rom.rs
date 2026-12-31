@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn loads_zipped_new_2d_roms_and_preferred_bin() {
         for (inner, pref, expected) in [
-            ("game.sfc", None, CoreId::BsnesMercuryPerformance),
+            ("game.sfc", None, CoreId::Snes9x2010),
             ("game.pce", None, CoreId::BeetlePceFast),
             ("game.wsc", None, CoreId::BeetleWswan),
             ("sonic.md", None, CoreId::GenesisPlusGx),

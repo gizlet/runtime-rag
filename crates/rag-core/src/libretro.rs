@@ -1266,12 +1266,12 @@ mod tests {
         CB_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
             *st = CallbackState::default();
-            st.vars.insert("bsnes_region".to_string(), CString::new("pal").unwrap());
+            st.vars.insert("snes9x_2010_region".to_string(), CString::new("pal").unwrap());
         });
 
-        let k1 = CString::new("bsnes_crop_overscan").unwrap();
-        let v1 = CString::new("Crop Overscan; disabled|enabled").unwrap();
-        let k2 = CString::new("bsnes_region").unwrap();
+        let k1 = CString::new("snes9x_2010_overclock").unwrap();
+        let v1 = CString::new("SuperFX Overclock; disabled|enabled").unwrap();
+        let k2 = CString::new("snes9x_2010_region").unwrap();
         let v2 = CString::new("Region; auto|ntsc|pal").unwrap();
         let k3 = CString::new("wswan_rotate_display").unwrap();
         let v3 = CString::new("Display Rotation;manual|landscape|portrait").unwrap();
