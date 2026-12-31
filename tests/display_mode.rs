@@ -4,8 +4,9 @@
 use rag_core::{
     libretro::{RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y},
     rom::load_rom_file,
-    CoreId, DisplayModeId, EmulatorSession, LayerKind, WswanRotation,
+    AspectMode, CoreId, DisplayModeId, EmulatorSession, LayerKind, WswanRotation,
 };
+use rag_render::StageRenderer;
 use rag_ui::{apply_overlay_msg, OverlayMsg, UiStrings};
 use std::{env, fs, path::PathBuf, sync::Mutex};
 
@@ -801,4 +802,64 @@ fn standard_2d_core_falls_back_to_2d_even_with_hd2d_mode_and_fake08_loads_p8_png
         p8_sess.step_display_tick(1.0 / f64::from(p8_sess.fps()), 0, 1.0);
     }
     assert_eq!((p8_sess.video.width, p8_sess.video.height), (128, 128));
+}
+
+#[test]
+#[ignore = "scripts/ci-desktop.sh supplies the native Nestopia library and synthetic ROM"]
+fn aspect_mode_cycles_persists_across_reopen_and_computes_real_nes_viewports() {
+    let _guard = CORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let core = CoreId::Nestopia;
+    let library = PathBuf::from(env::var_os("RAG_CORES_DIR").unwrap()).join(core.lib_filename());
+    let fixtures = PathBuf::from(env::var_os("RAG_SMOKE_DIR").unwrap());
+    let save = fixtures.join("save/aspect-mode");
+    let _ = fs::remove_dir_all(&save);
+    fs::create_dir_all(&save).unwrap();
+
+    let open = |mode| {
+        let rom = load_rom_file(&fixtures.join("roms/test.nes"), None).unwrap();
+        EmulatorSession::open_dynamic(core, &library, rom, save.clone(), false, false, mode)
+            .unwrap()
+    };
+
+    let mut session = open(Some(DisplayModeId::SharpPixel));
+    assert_eq!(session.config.aspect_mode, AspectMode::Native);
+    for _ in 0..4 {
+        session.step_display_tick(1.0 / f64::from(session.fps()), 0, 1.0);
+    }
+    let src = session.base_source_size();
+    let native_aspect = session.aspect_ratio();
+    assert_eq!(src.0, 256);
+    assert!(src.1 == 224 || src.1 == 240, "unexpected NES height {}", src.1);
+
+    // Verify 4:3, Full, and Integer viewports on 640×480, 1024×768, and 720×720.
+    let r_4x3 = StageRenderer::compute_viewport(640.0, 480.0, native_aspect, src, AspectMode::Ratio4x3, 0.0);
+    assert_eq!((r_4x3.x, r_4x3.y, r_4x3.width, r_4x3.height), (0.0, 0.0, 640.0, 480.0));
+    let r_full_sq = StageRenderer::compute_viewport(720.0, 720.0, native_aspect, src, AspectMode::Full, 0.0);
+    assert_eq!((r_full_sq.x, r_full_sq.y, r_full_sq.width, r_full_sq.height), (0.0, 0.0, 720.0, 720.0));
+    let r_int_hd = StageRenderer::compute_viewport(1024.0, 768.0, native_aspect, src, AspectMode::Integer, 0.0);
+    assert_eq!(r_int_hd.width, (src.0 * 3) as f32);
+    assert_eq!(r_int_hd.height, (src.1 * 3) as f32);
+
+    // Cycle through all 4 modes via Visuals menu and verify immediate persistence + ZH/EN toast.
+    let mut quit = false;
+    let t1 = apply_overlay_msg(OverlayMsg::CycleAspectMode(1), &mut session, &UiStrings::ZH, &mut quit);
+    assert_eq!(session.config.aspect_mode, AspectMode::Ratio4x3);
+    assert_eq!(t1.as_deref(), Some("画面比例：4:3"));
+    let t2 = apply_overlay_msg(OverlayMsg::CycleAspectMode(1), &mut session, &UiStrings::EN, &mut quit);
+    assert_eq!(session.config.aspect_mode, AspectMode::Full);
+    assert_eq!(t2.as_deref(), Some("Aspect: Full Stretch"));
+    apply_overlay_msg(OverlayMsg::CycleAspectMode(1), &mut session, &UiStrings::ZH, &mut quit);
+    assert_eq!(session.config.aspect_mode, AspectMode::Integer);
+    apply_overlay_msg(OverlayMsg::CycleAspectMode(-1), &mut session, &UiStrings::ZH, &mut quit);
+    assert_eq!(session.config.aspect_mode, AspectMode::Full);
+    assert!(!quit);
+
+    // Must persist in /save/rag.json even when Gizlet OS session_display_mode is active.
+    assert_eq!(session.store.load_config(core).aspect_mode, AspectMode::Full);
+    session.shutdown_save();
+    drop(session);
+
+    let reopened = open(Some(DisplayModeId::Hd2dDynamic));
+    assert_eq!(reopened.config.aspect_mode, AspectMode::Full);
+    assert_eq!(reopened.display_mode(), DisplayModeId::Hd2dDynamic);
 }

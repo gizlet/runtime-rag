@@ -12,8 +12,8 @@ use rag_core::libretro::{
 use rag_core::rom::load_rom_file;
 use rag_core::wsola::OUTPUT_SAMPLE_RATE;
 use rag_core::{
-    CoreId, DisplayModeId, EmulatorSession, GbPaletteId, Hd2dViewPreset, NesPaletteId, PlayMode,
-    R2Action,
+    AspectMode, CoreId, DisplayModeId, EmulatorSession, GbPaletteId, Hd2dViewPreset, NesPaletteId,
+    PlayMode, R2Action,
 };
 use rag_render::{mode_short_label, view_preset_label, RenderParams, StageRenderer};
 use rag_ui::{
@@ -78,6 +78,7 @@ struct CliOpts {
     max_frames: Option<u64>,
     capture_path: Option<PathBuf>,
     mode_override: Option<DisplayModeId>,
+    aspect_override: Option<AspectMode>,
     view_override: Option<Hd2dViewPreset>,
     gb_palette: Option<GbPaletteId>,
     nes_palette: Option<NesPaletteId>,
@@ -104,6 +105,16 @@ fn parse_display_mode(s: &str) -> Option<DisplayModeId> {
         "amber" | "pocket-amber" | "pocket-amber-lcd" => Some(DisplayModeId::PocketAmberLcd),
         "hd2d" | "hd2d-dynamic" => Some(DisplayModeId::Hd2dDynamic),
         "hd2d-static" => Some(DisplayModeId::Hd2dStatic),
+        _ => None,
+    }
+}
+
+fn parse_aspect_mode(s: &str) -> Option<AspectMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "native" | "core" | "auto" => Some(AspectMode::Native),
+        "4:3" | "4x3" | "4-3" | "four-three" => Some(AspectMode::Ratio4x3),
+        "full" | "stretch" | "fill" => Some(AspectMode::Full),
+        "integer" | "int" | "pixel" => Some(AspectMode::Integer),
         _ => None,
     }
 }
@@ -196,6 +207,7 @@ fn print_usage() {
            --cores-dir <dir>                               Directory containing *_libretro cores\n\
            --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
            --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|retro-green-lcd|pocket-amber-lcd|hd2d-static|hd2d-dynamic>\n\
+           --aspect <native|4:3|full|integer>              Viewport aspect / scaling mode\n\
            --view <auto|top|left|right|wide>               HD-2D 3D camera angle preset\n\
            --gb-palette <dmg-green|pocket-olive|gb-light-cyan|classic-gray>\n\
            --nes-palette <canonical|consumer|pvm-rgb|sony-cxa>\n\
@@ -230,6 +242,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
                 max_frames: None,
                 capture_path: None,
                 mode_override: None,
+                aspect_override: None,
                 view_override: None,
                 gb_palette: None,
                 nes_palette: None,
@@ -276,6 +289,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         max_frames: None,
         capture_path: None,
         mode_override: None,
+        aspect_override: None,
         view_override: None,
         gb_palette: None,
         nes_palette: None,
@@ -347,6 +361,11 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         } else if a == "--mode" {
             let val = next_val(&mut i, "--mode")?;
             opts.mode_override = Some(parse_display_mode(&val).ok_or_else(|| format!("unknown --mode {val}"))?);
+        } else if let Some(val) = a.strip_prefix("--aspect=") {
+            opts.aspect_override = Some(parse_aspect_mode(val).ok_or_else(|| format!("unknown --aspect {val}"))?);
+        } else if a == "--aspect" {
+            let val = next_val(&mut i, "--aspect")?;
+            opts.aspect_override = Some(parse_aspect_mode(&val).ok_or_else(|| format!("unknown --aspect {val}"))?);
         } else if let Some(val) = a.strip_prefix("--view=") {
             opts.view_override = Some(parse_hd2d_view(val).ok_or_else(|| format!("unknown --view {val}"))?);
         } else if a == "--view" {
@@ -528,6 +547,9 @@ fn open_session(opts: &CliOpts) -> Result<EmulatorSession, String> {
     }
     if KMS && opts.verbose {
         eprintln!("[RAG] Mode: {}", session.display_mode().as_str());
+    }
+    if let Some(a) = opts.aspect_override {
+        session.config.aspect_mode = a;
     }
     if let Some(v) = opts.view_override {
         session.config.hd2d_view = v;
@@ -1473,6 +1495,8 @@ impl RagApp {
             hd2d_view: self.session.config.hd2d_view,
             lcd_ghosting: self.session.config.lcd_ghosting,
             aspect_ratio: self.session.aspect_ratio(),
+            aspect_mode: self.session.config.aspect_mode,
+            source_size: self.session.base_source_size(),
             move_input: move_in,
             light_input: light_in,
             menu_preview_tilt: self.session.mode == PlayMode::Paused
