@@ -12,13 +12,13 @@ use rag_core::libretro::{
 use rag_core::rom::load_rom_file;
 use rag_core::wsola::OUTPUT_SAMPLE_RATE;
 use rag_core::{
-    AspectMode, CoreId, DisplayModeId, EmulatorSession, GbPaletteId, Hd2dViewPreset, NesPaletteId,
-    PlayMode, R2Action,
+    AspectMode, CheatsDb, CoreId, DisplayModeId, EmulatorSession, GbPaletteId, Hd2dViewPreset,
+    NesPaletteId, PlayMode, R2Action,
 };
 use rag_render::{mode_short_label, view_preset_label, RenderParams, StageRenderer};
 use rag_ui::{
-    apply_overlay_msg, rag_theme, HudTimeline, OverlayMsg, OverlayView, PowerLease, RagControls,
-    UiStrings,
+    apply_overlay_msg_with_cheats, rag_theme, HudTimeline, OverlayMsg, OverlayView, PowerLease,
+    RagControls, UiStrings, CHEATS_TAB_INDEX,
 };
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
@@ -73,6 +73,7 @@ struct CliOpts {
     core_override: Option<CoreId>,
     cores_dir: Option<PathBuf>,
     save_dir: Option<PathBuf>,
+    cheats_db_path: Option<PathBuf>,
     headless: bool,
     hidden: bool,
     max_frames: Option<u64>,
@@ -206,6 +207,7 @@ fn print_usage() {
            --core <nestopia|gambatte|mgba|snes9x2010|beetle_pce_fast|beetle_wswan|genesis_plus_gx|picodrive|stella2014|mednafen_ngp|handy|mednafen_vb|gw|bluemsx|fake08>  Select core (default: auto-infer)\n\
            --cores-dir <dir>                               Directory containing *_libretro cores\n\
            --save <dir>                                    Save directory (default: $GIZLET_SAVE_DIR)\n\
+           --cheats-db <path>                              Offline cheats.ragdb path (default: auto-locate)\n\
            --mode <sharp-pixel|light-crt|gb-micro-relief|gba-lcd|retro-green-lcd|pocket-amber-lcd|hd2d-static|hd2d-dynamic>\n\
            --aspect <native|4:3|full|integer>              Viewport aspect / scaling mode\n\
            --view <auto|top|left|right|wide>               HD-2D 3D camera angle preset\n\
@@ -237,6 +239,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
                 core_override: None,
                 cores_dir: None,
                 save_dir: Some(PathBuf::from("/save")),
+                cheats_db_path: None,
                 headless: false,
                 hidden: false,
                 max_frames: None,
@@ -284,6 +287,7 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
         core_override: None,
         cores_dir: std::env::var_os("RAG_CORES_DIR").map(PathBuf::from),
         save_dir: std::env::var_os("GIZLET_SAVE_DIR").map(PathBuf::from),
+        cheats_db_path: std::env::var_os("RAG_CHEATS_DB").map(PathBuf::from),
         headless: false,
         hidden: std::env::var("RAG_HIDDEN").is_ok_and(|v| v == "1"),
         max_frames: None,
@@ -347,6 +351,10 @@ fn parse_cli() -> Result<Option<CliOpts>, String> {
             opts.save_dir = Some(PathBuf::from(val));
         } else if a == "--save" {
             opts.save_dir = Some(PathBuf::from(next_val(&mut i, "--save")?));
+        } else if let Some(val) = a.strip_prefix("--cheats-db=") {
+            opts.cheats_db_path = Some(PathBuf::from(val));
+        } else if a == "--cheats-db" {
+            opts.cheats_db_path = Some(PathBuf::from(next_val(&mut i, "--cheats-db")?));
         } else if let Some(val) = a.strip_prefix("--max-frames=") {
             opts.max_frames = Some(val.parse().map_err(|_| format!("invalid --max-frames {val}"))?);
         } else if a == "--max-frames" {
@@ -1062,6 +1070,7 @@ impl FrameProfiler {
 struct RagApp {
     opts: CliOpts,
     session: EmulatorSession,
+    cheats_db: Option<CheatsDb>,
     stage: StageRenderer,
     controls: RagControls,
     overlay: OverlayView,
@@ -1191,9 +1200,30 @@ impl RagApp {
         let mut overlay = OverlayView::new();
         overlay.set_tab(opts.overlay_tab);
 
+        let cheats_db = CheatsDb::locate(opts.cheats_db_path.as_deref())
+            .and_then(|p| match CheatsDb::open(&p) {
+                Ok(db) => {
+                    if opts.verbose {
+                        eprintln!(
+                            "[RAG] Cheats DB: {} ({} packs)",
+                            db.path().display(),
+                            db.total_packs()
+                        );
+                    }
+                    Some(db)
+                }
+                Err(e) => {
+                    if opts.verbose {
+                        eprintln!("[RAG] warning: ignoring {}: {e}", p.display());
+                    }
+                    None
+                }
+            });
+
         Ok(Self {
             opts,
             session,
+            cheats_db,
             stage,
             controls: RagControls::new(),
             overlay,
@@ -1279,8 +1309,11 @@ impl RagApp {
             }
         };
 
-        // Handle hotkeys across modes.
-        if hk.toggle_overlay {
+        // Handle hotkeys across modes (suppress L2/Esc drawer toggle while a modal/keyboard is open).
+        let modal_open = self.session.mode == PlayMode::Paused
+            && self.overlay.active_tab == CHEATS_TAB_INDEX
+            && self.overlay.cheats_panel.has_modal();
+        if hk.toggle_overlay && !modal_open {
             self.session.mode = match self.session.mode {
                 PlayMode::Paused => PlayMode::Live,
                 PlayMode::RewindScrub => {
@@ -1518,9 +1551,25 @@ impl RagApp {
         self.stage
             .draw(&self.session.video, &self.session.layers, render_params);
 
+        // Lazily initialize offline cheat DB & prewarm newly encountered cheat glyphs when on Cheats tab.
+        if self.session.mode == PlayMode::Paused
+            && self.overlay.active_tab == CHEATS_TAB_INDEX
+            && !self.overlay.cheats_panel.initialized
+        {
+            self.overlay
+                .cheats_panel
+                .ensure_initialized(&mut self.session, self.cheats_db.as_ref());
+            for txt in self.overlay.cheats_panel.visible_prewarm_strings(&self.session) {
+                self.painter.prewarm_text(&txt, 22.0, Weight::Regular);
+                self.painter.prewarm_text(&txt, 19.0, Weight::Bold);
+            }
+        }
+
         // 2. Native rayui L2 overlay menu (when paused) OR lightweight HUD pills / Rewind Timeline
         if self.session.mode == PlayMode::Paused {
-            let ui_in = self.controls.to_rayui_input(self.painter.scale);
+            let kb_open = self.overlay.active_tab == CHEATS_TAB_INDEX
+                && self.overlay.cheats_panel.keyboard_open();
+            let ui_in = self.controls.to_rayui_input(self.painter.scale, kb_open);
             overlay_msgs = self.overlay.process_and_draw(
                 &mut self.painter,
                 &self.session,
@@ -1585,13 +1634,25 @@ impl RagApp {
 
         for msg in overlay_msgs {
             let is_save_slot = matches!(msg, OverlayMsg::SaveSlot(_));
-            if let Some(toast) =
-                apply_overlay_msg(msg, &mut self.session, &self.strings, &mut self.want_quit)
-            {
+            let is_cheat_change = matches!(msg, OverlayMsg::Cheat(_) | OverlayMsg::ToggleCheat(_));
+            if let Some(toast) = apply_overlay_msg_with_cheats(
+                msg,
+                &mut self.session,
+                &mut self.overlay.cheats_panel,
+                self.cheats_db.as_ref(),
+                &self.strings,
+                &mut self.want_quit,
+            ) {
                 if is_save_slot {
                     self.painter.images.clear();
                 }
                 self.show_toast(toast, now);
+            }
+            if is_cheat_change {
+                for txt in self.overlay.cheats_panel.visible_prewarm_strings(&self.session) {
+                    self.painter.prewarm_text(&txt, 22.0, Weight::Regular);
+                    self.painter.prewarm_text(&txt, 19.0, Weight::Bold);
+                }
             }
         }
 

@@ -31,6 +31,31 @@ core_sources = repository_rule(
     },
 )
 
+def _cheat_sources_impl(ctx):
+    lock = json.decode(ctx.read(ctx.attr.lock))
+    ctx.download(
+        url = lock["urls"],
+        output = lock["filename"],
+        sha256 = lock["sha256"],
+    )
+    ctx.file("BUILD.bazel", """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([{filename}])
+
+alias(
+    name = "archive",
+    actual = {filename},
+)
+""".format(filename = repr(lock["filename"])))
+
+cheat_sources = repository_rule(
+    implementation = _cheat_sources_impl,
+    attrs = {
+        "lock": attr.label(mandatory = True, allow_single_file = True),
+    },
+)
+
 def _rag_arm64_bin_impl(ctx):
     bin_path = ctx.getenv("RAG_ARM64_BIN", "")
     _sha = ctx.getenv("RAG_ARM64_SHA256", "")
@@ -86,6 +111,7 @@ def _rag_deps_impl(module_ctx):
     debian_packages(name = "forky_build", lock = Label("//runtime:build_packages.lock.json"))
     debian_packages(name = "forky_test", lock = Label("//runtime:test_packages.lock.json"))
     core_sources(name = "core_sources", lock = Label("//:cores/cores.lock.json"))
+    cheat_sources(name = "cheat_sources", lock = Label("//runtime:cheats.lock.json"))
     raylib_src(name = "raylib_src")
     rag_arm64_bin(name = "rag_arm64_bin")
     return module_ctx.extension_metadata(reproducible = True)

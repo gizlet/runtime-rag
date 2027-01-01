@@ -7,6 +7,7 @@ pub struct UiStrings {
     pub tab_visuals: &'static str,
     pub tab_saves: &'static str,
     pub tab_system: &'static str,
+    pub tab_cheats: &'static str,
     pub resume: &'static str,
     pub rewind: &'static str,
     pub rewind_empty_detail: &'static str,
@@ -73,6 +74,7 @@ impl UiStrings {
         tab_visuals: "画面",
         tab_saves: "存档",
         tab_system: "系统",
+        tab_cheats: "金手指",
         resume: "继续游玩",
         rewind: "时光回溯轴",
         rewind_empty_detail: "游玩数秒后自动激活 · 支持 30 秒倒带",
@@ -132,6 +134,7 @@ impl UiStrings {
         tab_visuals: "Visuals",
         tab_saves: "Saves",
         tab_system: "System",
+        tab_cheats: "Cheats",
         resume: "Resume Game",
         rewind: "Rewind Timeline",
         rewind_empty_detail: "Fills after a few seconds · 30s rewind",
@@ -201,6 +204,7 @@ impl UiStrings {
             self.tab_visuals.into(),
             self.tab_saves.into(),
             self.tab_system.into(),
+            self.tab_cheats.into(),
             self.resume.into(),
             self.rewind.into(),
             self.rewind_empty_detail.into(),
@@ -245,7 +249,7 @@ impl UiStrings {
             self.replay_banner.into(),
             self.bullet_pill.into(),
             self.ff_pill.into(),
-            "原生锐利像素经典电视微浮雕玻璃原机校色怀旧豆绿掌机屏复古琥珀单色屏静态动态剧场视差正面微缩俯视左侧立体右侧广角影盒视角预设快切快跳秒从此处复活暂停逐帧取消保调音频槽位已保存已读取已导出截图回放快进子弹时间时光回溯总缓冲反光液晶点阵阴影曲屏扫描线荧光粉微光暗角柔焦画廊观景暖金质感滤镜防抖双线性按推右摇杆调节远景虚化层距默认倒带支持随时屏幕方向手动横屏竖屏锁定旋转自动匹配按键画面比例铺满拉伸整数缩放核心居中显示标准消除左右黑边无全倍点对零畸变最：（）0123456789.:/%×±+-←→◀▶↺●()[]".into(),
+            "原生锐利像素经典电视微浮雕玻璃原机校色怀旧豆绿掌机屏复古琥珀单色屏静态动态剧场视差正面微缩俯视左侧立体右侧广角影盒视角预设快切快跳秒从此处复活暂停逐帧取消保调音频槽位已保存已读取已导出截图回放快进子弹时间时光回溯总缓冲反光液晶点阵阴影曲屏扫描线荧光粉微光暗角柔焦画廊观景暖金质感滤镜防抖双线性按推右摇杆调节远景虚化层距默认倒带支持随时屏幕方向手动横屏竖屏锁定旋转自动匹配按键画面比例铺满拉伸整数缩放核心居中显示标准消除左右黑边无全倍点对零畸变最：（）0123456789.:/%×±+-←→◀▶↺●()[]金手指已启用全部关闭编号匹配精准离线内置库游戏包自带自定义双引擎内存锁定筛选换包加码全关详情编辑删除查看代码来源未收录汉化改版指纹与原不同可直接选用相近原智能推荐浏览搜索款区服美欧日世界当前载入输入名称留空自动多行用分隔格式有效通过识别为组立即生效返回列表暂不支持点击继续更多条目清空切换开启关闭成功失败确认展开剩余".into(),
         ]
     }
 }

@@ -16,6 +16,8 @@ tar -xzf /in/cores-aarch64.tar.gz -C "$runtime"
 install -D -m 0755 /in/launch "$runtime/bin/launch"
 install -D -m 0755 /in/rag "$runtime/usr/bin/rag"
 install -D -m 0644 /in/LICENSE "$runtime/usr/share/doc/runtime-rag/copyright"
+install -D -m 0644 /in/cheats.ragdb "$runtime/usr/share/rag/cheats.ragdb"
+install -D -m 0644 /in/libretro-database.copyright "$runtime/usr/share/doc/libretro-database/copyright"
 mkdir -p "$runtime/usr/share/doc"
 tar -xf /in/frontend-notices.tar -C "$runtime/usr/share/doc"
 
@@ -70,7 +72,9 @@ absolute=$(find "$runtime" -type l -lname '/*')
 for required in \
     bin/launch \
     usr/bin/rag \
+    usr/share/rag/cheats.ragdb \
     usr/share/doc/runtime-rag/copyright \
+    usr/share/doc/libretro-database/copyright \
     usr/share/doc/rayui/copyright \
     usr/share/doc/gizlet-device-input/copyright \
     usr/share/doc/fonts-inter/copyright \

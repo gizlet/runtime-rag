@@ -13,7 +13,7 @@ use rag_core::libretro::{
 use raylib_sys as ffi;
 use rayui::geom::Dir;
 #[cfg(not(feature = "gizlet-os"))]
-use rayui::platform::input::Pointer;
+use rayui::platform::input::{Pointer, TextInput};
 use rayui::platform::input::{Action, Input as UiInput};
 
 const STEER: f32 = 0.55;
@@ -281,7 +281,10 @@ impl RagControls {
     }
 
     /// Convert current controls + mouse into a `rayui::platform::input::Input` frame for the L2 overlay.
-    pub fn to_rayui_input(&mut self, painter_scale: f32) -> UiInput {
+    ///
+    /// When `keyboard_open` is true, forwards `Select` / `L2`·`R2` (`Action::Trigger`) for IME
+    /// switching and candidate paging, plus desktop physical keyboard text input.
+    pub fn to_rayui_input(&mut self, painter_scale: f32, keyboard_open: bool) -> UiInput {
         let mut ui = UiInput::default();
         if self.nav(GButton::Up) { ui.actions.push(Action::Move(Dir::Up)); }
         if self.nav(GButton::Down) { ui.actions.push(Action::Move(Dir::Down)); }
@@ -294,10 +297,51 @@ impl RagControls {
         if self.pressed(GButton::L1) { ui.actions.push(Action::Page(-1)); }
         if self.pressed(GButton::R1) { ui.actions.push(Action::Page(1)); }
         if self.pressed(GButton::Start) { ui.actions.push(Action::Menu); }
+        if keyboard_open {
+            if self.pressed(GButton::Select) {
+                ui.actions.push(Action::Select);
+            }
+            if self.pressed(GButton::L2) {
+                ui.actions.push(Action::Trigger(-1));
+            }
+            if self.pressed(GButton::R2) {
+                ui.actions.push(Action::Trigger(1));
+            }
+        }
 
         #[cfg(not(feature = "gizlet-os"))]
         unsafe {
             if ffi::IsWindowReady() && painter_scale > 0.0 {
+                if keyboard_open {
+                    loop {
+                        let ch = ffi::GetCharPressed();
+                        if ch <= 0 {
+                            break;
+                        }
+                        if let Some(c) = char::from_u32(ch as u32) {
+                            if !c.is_control() {
+                                ui.text.push(TextInput::Char(c));
+                            }
+                        }
+                    }
+                    if ffi::IsKeyPressed(ffi::KeyboardKey::KEY_BACKSPACE as i32)
+                        || ffi::IsKeyPressedRepeat(ffi::KeyboardKey::KEY_BACKSPACE as i32)
+                    {
+                        ui.text.push(TextInput::Backspace);
+                    }
+                    if ffi::IsKeyPressed(ffi::KeyboardKey::KEY_ENTER as i32)
+                        || ffi::IsKeyPressed(ffi::KeyboardKey::KEY_KP_ENTER as i32)
+                    {
+                        ui.text.push(TextInput::Submit);
+                    }
+                    if ffi::IsKeyPressed(ffi::KeyboardKey::KEY_ESCAPE as i32) {
+                        ui.text.push(TextInput::Cancel);
+                    }
+                } else {
+                    // Drain unused char queue so stale keystrokes never leak when opening a field.
+                    while ffi::GetCharPressed() > 0 {}
+                }
+
                 let mp = ffi::GetMousePosition();
                 let lx = mp.x / painter_scale;
                 let ly = mp.y / painter_scale;

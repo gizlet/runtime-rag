@@ -1,14 +1,23 @@
 load("@gizlet_os//devops/bazel/debian:defs.bzl", "debian_rootfs")
-load(":defs.bzl", "rag_cores", "rag_launcher", "rag_raylib", "rag_runtime")
+load(":defs.bzl", "rag_cheats_db", "rag_cores", "rag_launcher", "rag_raylib", "rag_runtime")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "bookworm_packages.lock.json",
     "build_packages.lock.json",
+    "cheats.lock.json",
     "sources.lock.json",
     "test_packages.lock.json",
 ])
+
+rag_cheats_db(
+    name = "cheats_db",
+    archive = "@cheat_sources//:archive",
+    lock = ":cheats.lock.json",
+    out_db = "cheats.ragdb",
+    out_license = "libretro-database.copyright",
+)
 
 rag_raylib(
     name = "raylib",
@@ -85,6 +94,8 @@ rag_runtime(
         "//:cores/info/fake08_libretro.info",
     ],
     cores = ":cores",
+    cheats_db = ":cheats.ragdb",
+    cheats_license = ":libretro-database.copyright",
     launcher = ":launcher",
     license_file = "//:LICENSE",
     notices = "@rag_arm64_bin//:notices.tar",

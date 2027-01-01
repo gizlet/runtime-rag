@@ -3,6 +3,112 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Canonical platform ID inside `cheats.ragdb` (`RGCH` v1), matching `runtime/cheats.lock.json`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CheatPlatform {
+    Nes = 1,
+    Gb = 2,
+    Gba = 3,
+    Snes = 4,
+    Pce = 5,
+    Wswan = 6,
+    Md = 7,
+    Sms = 8,
+    Gg = 9,
+    SegaCd = 10,
+    Sega32x = 11,
+    Atari2600 = 12,
+    Ngp = 13,
+    Lynx = 14,
+    Vboy = 15,
+    Msx = 16,
+}
+
+impl CheatPlatform {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Nes),
+            2 => Some(Self::Gb),
+            3 => Some(Self::Gba),
+            4 => Some(Self::Snes),
+            5 => Some(Self::Pce),
+            6 => Some(Self::Wswan),
+            7 => Some(Self::Md),
+            8 => Some(Self::Sms),
+            9 => Some(Self::Gg),
+            10 => Some(Self::SegaCd),
+            11 => Some(Self::Sega32x),
+            12 => Some(Self::Atari2600),
+            13 => Some(Self::Ngp),
+            14 => Some(Self::Lynx),
+            15 => Some(Self::Vboy),
+            16 => Some(Self::Msx),
+            _ => None,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Nes => "nes",
+            Self::Gb => "gb",
+            Self::Gba => "gba",
+            Self::Snes => "snes",
+            Self::Pce => "pce",
+            Self::Wswan => "wswan",
+            Self::Md => "md",
+            Self::Sms => "sms",
+            Self::Gg => "gg",
+            Self::SegaCd => "segacd",
+            Self::Sega32x => "sega32x",
+            Self::Atari2600 => "atari2600",
+            Self::Ngp => "ngp",
+            Self::Lynx => "lynx",
+            Self::Vboy => "vboy",
+            Self::Msx => "msx",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nes => "NES / FC",
+            Self::Gb => "GB / GBC",
+            Self::Gba => "GBA",
+            Self::Snes => "SNES / SFC",
+            Self::Pce => "PCE / CD",
+            Self::Wswan => "WS / WSC",
+            Self::Md => "MD / Genesis",
+            Self::Sms => "SMS / SG-1000",
+            Self::Gg => "Game Gear",
+            Self::SegaCd => "Sega CD",
+            Self::Sega32x => "Sega 32X",
+            Self::Atari2600 => "Atari 2600",
+            Self::Ngp => "NGP / NGPC",
+            Self::Lynx => "Atari Lynx",
+            Self::Vboy => "Virtual Boy",
+            Self::Msx => "MSX / Coleco",
+        }
+    }
+
+    /// Short format hint shown in the manual cheat entry UI.
+    pub fn code_format_hint(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::Nes, true) => "Game Genie (6/8位) 或 地址:数值",
+            (Self::Nes, false) => "Game Genie (6/8 chars) or ADDR:VAL",
+            (Self::Gb, true) => "GameShark (8位) / Game Genie (XXX-XXX-XXX)",
+            (Self::Gb, false) => "GameShark (8 hex) / Game Genie (XXX-XXX-XXX)",
+            (Self::Gba, true) => "GameShark / Action Replay / CodeBreaker (多行用 + 分隔)",
+            (Self::Gba, false) => "GameShark / Action Replay / CodeBreaker (+ separated)",
+            (Self::Snes, true) => "Pro Action Replay (8位) / Game Genie (XXXX-XXXX)",
+            (Self::Snes, false) => "Pro Action Replay (8 hex) / Game Genie (XXXX-XXXX)",
+            (Self::Md | Self::Sms | Self::Gg | Self::SegaCd, true) => "Game Genie (XXXX-XXXX) / Action Replay (XXXXXX:XXXX)",
+            (Self::Md | Self::Sms | Self::Gg | Self::SegaCd, false) => "Game Genie (XXXX-XXXX) / Action Replay (XXXXXX:XXXX)",
+            (_, true) => "RAM 地址=数值（例：0x008E=9 或 142=9）",
+            (_, false) => "RAM addr=val (e.g. 0x008E=9 or 142=9)",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoreId {
     #[serde(rename = "nestopia")]
@@ -67,6 +173,52 @@ impl CoreId {
                 | CoreId::BeetlePceFast
                 | CoreId::BeetleWswan
         )
+    }
+
+    /// Whether this core implements libretro `retro_cheat_set` (`cheats = "true"` in `cores/info/*.info`).
+    pub fn supports_emu_cheats(self) -> bool {
+        matches!(
+            self,
+            CoreId::Nestopia
+                | CoreId::Gambatte
+                | CoreId::Mgba
+                | CoreId::Snes9x2010
+                | CoreId::GenesisPlusGx
+        )
+    }
+
+    /// Resolve the bundled offline `cheats.ragdb` platform bucket for this core and ROM filename.
+    pub fn cheat_platform_id(self, rom_filename: &str) -> Option<CheatPlatform> {
+        let ext = Path::new(rom_filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        match self {
+            CoreId::Nestopia => Some(CheatPlatform::Nes),
+            CoreId::Gambatte => Some(CheatPlatform::Gb),
+            CoreId::Mgba => Some(CheatPlatform::Gba),
+            CoreId::Snes9x2010 => Some(CheatPlatform::Snes),
+            CoreId::BeetlePceFast => Some(CheatPlatform::Pce),
+            CoreId::BeetleWswan => Some(CheatPlatform::Wswan),
+            CoreId::GenesisPlusGx => match ext.as_deref() {
+                Some("sms") | Some("sg") => Some(CheatPlatform::Sms),
+                Some("gg") => Some(CheatPlatform::Gg),
+                Some("chd") | Some("cue") | Some("ccd") | Some("iso") => Some(CheatPlatform::SegaCd),
+                _ => Some(CheatPlatform::Md),
+            },
+            CoreId::Picodrive => match ext.as_deref() {
+                Some("32x") => Some(CheatPlatform::Sega32x),
+                Some("sms") => Some(CheatPlatform::Sms),
+                Some("chd") | Some("cue") | Some("iso") => Some(CheatPlatform::SegaCd),
+                _ => Some(CheatPlatform::Md),
+            },
+            CoreId::Stella2014 => Some(CheatPlatform::Atari2600),
+            CoreId::MednafenNgp => Some(CheatPlatform::Ngp),
+            CoreId::Handy => Some(CheatPlatform::Lynx),
+            CoreId::MednafenVb => Some(CheatPlatform::Vboy),
+            CoreId::Bluemsx => Some(CheatPlatform::Msx),
+            CoreId::Gw | CoreId::Fake08 => None,
+        }
     }
 
     /// Canonical short name matching Gizlet / RetroArch conventions.
@@ -521,5 +673,27 @@ mod tests {
             );
             assert_eq!(core.supports_hd2d_layers(), expected, "{core:?}");
         }
+    }
+
+    #[test]
+    fn cheat_platform_and_emu_support_match_core_info() {
+        assert!(CoreId::Nestopia.supports_emu_cheats());
+        assert!(CoreId::Gambatte.supports_emu_cheats());
+        assert!(CoreId::Mgba.supports_emu_cheats());
+        assert!(CoreId::Snes9x2010.supports_emu_cheats());
+        assert!(CoreId::GenesisPlusGx.supports_emu_cheats());
+        assert!(!CoreId::BeetlePceFast.supports_emu_cheats());
+        assert!(!CoreId::Picodrive.supports_emu_cheats());
+        assert!(!CoreId::Stella2014.supports_emu_cheats());
+        assert!(!CoreId::Bluemsx.supports_emu_cheats());
+
+        assert_eq!(CoreId::GenesisPlusGx.cheat_platform_id("sonic.md"), Some(CheatPlatform::Md));
+        assert_eq!(CoreId::GenesisPlusGx.cheat_platform_id("alex.sms"), Some(CheatPlatform::Sms));
+        assert_eq!(CoreId::GenesisPlusGx.cheat_platform_id("gg.gg"), Some(CheatPlatform::Gg));
+        assert_eq!(CoreId::GenesisPlusGx.cheat_platform_id("lunar.chd"), Some(CheatPlatform::SegaCd));
+        assert_eq!(CoreId::Picodrive.cheat_platform_id("chaotix.32x"), Some(CheatPlatform::Sega32x));
+        assert_eq!(CoreId::Picodrive.cheat_platform_id("sonic.md"), Some(CheatPlatform::Md));
+        assert_eq!(CoreId::Gw.cheat_platform_id("ball.mgw"), None);
+        assert_eq!(CoreId::Fake08.cheat_platform_id("celeste.p8.png"), None);
     }
 }

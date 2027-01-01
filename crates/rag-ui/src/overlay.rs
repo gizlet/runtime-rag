@@ -6,10 +6,11 @@
 //! with `L1`/`R1`, styled in RAG's cohesive warm museum-brass theme (`#EBB854`), with a
 //! native Gizlet bottom gamepad hint bar.
 
+use crate::cheats_ui::{apply_cheat_msg, CheatMsg, CheatSubView, CheatsPanelState};
 use crate::i18n::UiStrings;
 use rag_core::{
-    CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action, SlotInfo,
-    WswanRotation,
+    CheatsDb, CoreId, DisplayModeId, EmulatorSession, GbPaletteId, NesPaletteId, R2Action,
+    SlotInfo, WswanRotation,
 };
 use rag_render::{
     aspect_mode_desc, aspect_mode_label, mode_desc_label, mode_short_label, view_preset_label,
@@ -25,9 +26,10 @@ use rayui::platform::status::Status;
 use rayui::runtime::Runtime;
 use rayui::shell::Strings as ShellStrings;
 use rayui::theme::{alpha, rgb, ColorScheme, Density, Role, Theme, Type};
-use rayui::widgets::{column, divider, icon, image, list_row, row, section, spacer, stack, surface, tabs, text};
+use rayui::widgets::{column, divider, icon, image, list_row, row, spacer, stack, surface, tabs, text};
 
-const TAB_COUNT: usize = 4;
+const TAB_COUNT: usize = 5;
+pub const CHEATS_TAB_INDEX: usize = 4;
 
 /// Cohesive warm museum-brass dark theme shared by `Painter` and `OverlayView`.
 pub fn rag_theme() -> Theme {
@@ -82,6 +84,7 @@ pub enum OverlayMsg {
     ToggleRewindRing,
     ToggleAutoResume,
     ToggleCheat(usize),
+    Cheat(CheatMsg),
     ResetGame,
     QuitGame,
 }
@@ -91,6 +94,7 @@ pub struct OverlayView {
     pub theme: Theme,
     pub status: Status,
     pub active_tab: usize,
+    pub cheats_panel: CheatsPanelState,
 }
 
 impl Default for OverlayView {
@@ -106,6 +110,7 @@ impl OverlayView {
             theme: rag_theme(),
             status: Status::default(),
             active_tab: 0,
+            cheats_panel: CheatsPanelState::new(),
         }
     }
 
@@ -147,6 +152,7 @@ impl OverlayView {
             s.tab_visuals.to_string(),
             s.tab_saves.to_string(),
             s.tab_system.to_string(),
+            s.tab_cheats.to_string(),
         ];
         let tab_bar = tabs(tab_labels, tab, OverlayMsg::SelectTab);
 
@@ -154,19 +160,30 @@ impl OverlayView {
             0 => build_quick_tab(session, s),
             1 => build_visuals_tab(session, s),
             2 => build_saves_tab(session, s),
-            _ => build_system_tab(session, s),
+            3 => build_system_tab(session, s),
+            _ => self.cheats_panel.build_tab_rows(session, s),
+        };
+
+        let subview_tag = if tab == CHEATS_TAB_INDEX {
+            match self.cheats_panel.subview {
+                CheatSubView::Main => "main",
+                CheatSubView::Library => "lib",
+                CheatSubView::ManualForm { .. } => "form",
+            }
+        } else {
+            "std"
         };
 
         let body = column(tab_rows)
-            .gap(4.0)
+            .gap(6.0)
             .scroll()
-            .key(format!("rag-tab-body-{tab}"))
+            .key(format!("rag-tab-body-{tab}-{subview_tag}"))
             .fill();
 
         let drawer_w = (screen_w * 0.62).clamp(520.0, 620.0).min((screen_w - 28.0).max(280.0));
         let drawer = surface([header, tab_bar, body])
-            .gap(12.0)
-            .padding(Insets { top: 18.0, right: 18.0, bottom: 14.0, left: 18.0 })
+            .gap(10.0)
+            .padding(Insets { top: 16.0, right: 18.0, bottom: 12.0, left: 18.0 })
             .color(alpha(rgb(0x111520), 0.92))
             .radius(22.0)
             .elevation(3)
@@ -176,7 +193,7 @@ impl OverlayView {
 
         let drawer_row = row([spacer().fill_width(), drawer])
             .justify(Justify::End)
-            .padding(Insets { top: 16.0, right: 16.0, bottom: 12.0, left: 16.0 })
+            .padding(Insets { top: 14.0, right: 16.0, bottom: 10.0, left: 16.0 })
             .fill();
 
         let hint_strip = surface([Element::new(Widget::HintBar).fill()])
@@ -185,24 +202,93 @@ impl OverlayView {
             .fill_width()
             .height(Size::Fixed(56.0));
 
-        let foreground = column([drawer_row, hint_strip])
+        let in_cheat_subview = tab == CHEATS_TAB_INDEX && self.cheats_panel.subview != CheatSubView::Main;
+        let mut foreground = column([drawer_row, hint_strip])
             .fill()
-            .focus_scope()
-            .on_page(move |delta| {
+            .focus_scope();
+
+        if !in_cheat_subview {
+            foreground = foreground.on_page(move |delta| {
                 let next = (tab as i64 + delta as i64).rem_euclid(TAB_COUNT as i64) as usize;
                 OverlayMsg::SelectTab(next)
-            })
-            .on_back_hint(OverlayMsg::Resume, if s.zh { "继续" } else { "Resume" });
+            });
+        }
+
+        if tab == CHEATS_TAB_INDEX {
+            match self.cheats_panel.subview {
+                CheatSubView::Main => {
+                    foreground = foreground.on_back_hint(
+                        OverlayMsg::Resume,
+                        if s.zh { "继续" } else { "Resume" },
+                    );
+                    if !session.cheats.entries.is_empty() {
+                        if self.cheats_panel.list_query.is_empty() {
+                            foreground = foreground.on_tertiary(
+                                OverlayMsg::Cheat(CheatMsg::OpenListFilter),
+                                if s.zh { "筛选" } else { "Filter" },
+                            );
+                        } else {
+                            foreground = foreground.on_tertiary(
+                                OverlayMsg::Cheat(CheatMsg::ClearListFilter),
+                                if s.zh { "清筛选" } else { "Clear" },
+                            );
+                        }
+                        if session.cheats.enabled_count() > 0 {
+                            foreground = foreground.on_menu(
+                                OverlayMsg::Cheat(CheatMsg::DisableAll),
+                                if s.zh { "全关" } else { "All Off" },
+                            );
+                        }
+                    } else if self.cheats_panel.index.as_ref().is_some_and(|i| !i.packs.is_empty()) {
+                        foreground = foreground.on_tertiary(
+                            OverlayMsg::Cheat(CheatMsg::OpenLibrary),
+                            if s.zh { "搜离线库" } else { "Browse DB" },
+                        );
+                    }
+                }
+                CheatSubView::Library => {
+                    foreground = foreground
+                        .on_back_hint(
+                            OverlayMsg::Cheat(CheatMsg::CloseSubView),
+                            if s.zh { "返回" } else { "Back" },
+                        )
+                        .on_tertiary(
+                            OverlayMsg::Cheat(CheatMsg::OpenLibrarySearch),
+                            if s.zh { "搜索" } else { "Search" },
+                        )
+                        .on_secondary(
+                            OverlayMsg::Cheat(CheatMsg::CycleRegion),
+                            if s.zh { "切区服" } else { "Region" },
+                        );
+                }
+                CheatSubView::ManualForm { .. } => {
+                    foreground = foreground.on_back_hint(
+                        OverlayMsg::Cheat(CheatMsg::CloseSubView),
+                        if s.zh { "取消" } else { "Cancel" },
+                    );
+                }
+            }
+        } else {
+            foreground = foreground.on_back_hint(
+                OverlayMsg::Resume,
+                if s.zh { "继续" } else { "Resume" },
+            );
+        }
 
         // Gentle veil over the left live game viewport so live shader/3D changes shine right through!
-        stack([
+        let mut layers = vec![
             surface([])
                 .color(alpha(rgb(0x06080E), 0.28))
                 .radius(0.0)
                 .fill(),
             foreground,
-        ])
-        .fill()
+        ];
+        if tab == CHEATS_TAB_INDEX {
+            if let Some(modal) = self.cheats_panel.build_modal(session, s) {
+                layers.push(modal);
+            }
+        }
+        stack(layers).fill()
     }
 
     /// Process input, update layout, and draw the `rayui` overlay on top of the current frame.
@@ -553,28 +639,6 @@ fn build_system_tab(session: &EmulatorSession, s: &UiStrings) -> Vec<Element<Ove
             .key("rag-auto-resume")
             .on_press(OverlayMsg::ToggleAutoResume),
     );
-
-    rows.push(divider());
-    rows.push(section(s.cheats_section));
-    if session.cheats.entries.is_empty() {
-        rows.push(
-            text(s.no_cheats)
-                .style(Type::Caption)
-                .role(Role::OnSurfaceVariant)
-                .padding(Insets { top: 2.0, right: 16.0, bottom: 8.0, left: 16.0 }),
-        );
-    } else {
-        for (idx, cheat) in session.cheats.entries.iter().enumerate() {
-            rows.push(
-                list_row(cheat.desc.clone())
-                    .icon(Icon::Star)
-                    .key(format!("rag-cheat-{idx}"))
-                    .detail(cheat.code.clone())
-                    .trailing(Trailing::Switch(cheat.enabled))
-                    .on_press(OverlayMsg::ToggleCheat(idx)),
-            );
-        }
-    }
     rows
 }
 
@@ -631,6 +695,19 @@ fn wswan_rot_label(r: WswanRotation, zh: bool) -> &'static str {
 pub fn apply_overlay_msg(
     msg: OverlayMsg,
     session: &mut EmulatorSession,
+    s: &UiStrings,
+    want_quit: &mut bool,
+) -> Option<String> {
+    let mut dummy = CheatsPanelState::new();
+    apply_overlay_msg_with_cheats(msg, session, &mut dummy, None, s, want_quit)
+}
+
+/// Full overlay message handler including the dedicated `Cheats` tab state machine and `CheatsDb`.
+pub fn apply_overlay_msg_with_cheats(
+    msg: OverlayMsg,
+    session: &mut EmulatorSession,
+    cheats_panel: &mut CheatsPanelState,
+    cheats_db: Option<&CheatsDb>,
     s: &UiStrings,
     want_quit: &mut bool,
 ) -> Option<String> {
@@ -797,9 +874,13 @@ pub fn apply_overlay_msg(
             None
         }
         OverlayMsg::ToggleCheat(idx) => {
-            session.toggle_cheat(idx);
-            None
+            match session.toggle_cheat(idx) {
+                Some(true) => Some(if s.zh { "已开启金手指" } else { "Cheat enabled" }.into()),
+                Some(false) => Some(if s.zh { "已关闭金手指" } else { "Cheat disabled" }.into()),
+                None => Some(if s.zh { "当前核心不支持此条金手指" } else { "Unsupported on this core" }.into()),
+            }
         }
+        OverlayMsg::Cheat(cmsg) => apply_cheat_msg(cmsg, cheats_panel, session, cheats_db, s),
         OverlayMsg::ResetGame => {
             session.core.reset();
             session.rewind.clear();

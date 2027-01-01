@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Writes NOTICE.md for io.gizlet.runtime-rag from cores/cores.lock.json and runtime/sources.lock.json.
+"""Writes NOTICE.md for io.gizlet.runtime-rag from cores/cores.lock.json, runtime/sources.lock.json,
+and optional runtime/cheats.lock.json.
 
-Usage: notice.py CORES_LOCK SOURCES_LOCK DOC_DIR VERSION OUTPUT_MD
+Usage: notice.py CORES_LOCK SOURCES_LOCK DOC_DIR VERSION OUTPUT_MD [CHEATS_LOCK]
 """
 
 import json
@@ -10,11 +11,16 @@ import sys
 
 
 def main() -> None:
-    if len(sys.argv) != 6:
-        sys.exit(f"usage: {sys.argv[0]} CORES_LOCK SOURCES_LOCK DOC_DIR VERSION OUTPUT_MD")
+    if len(sys.argv) not in (6, 7):
+        sys.exit(f"usage: {sys.argv[0]} CORES_LOCK SOURCES_LOCK DOC_DIR VERSION OUTPUT_MD [CHEATS_LOCK]")
 
     cores_lock_path, sources_lock_path, doc_dir, version, output = (
         Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+    )
+    cheats_lock = (
+        json.loads(Path(sys.argv[6]).read_text(encoding="utf-8"))
+        if len(sys.argv) == 7
+        else None
     )
     cores_lock = json.loads(cores_lock_path.read_text(encoding="utf-8"))
     sources_lock = json.loads(sources_lock_path.read_text(encoding="utf-8"))
@@ -72,6 +78,11 @@ def main() -> None:
     for src in sources_lock.get("debian_sources", []):
         lines.append(
             f"| {src['name']} (Debian forky) | {src['version']} | LGPL-2.1-or-later | see `sources.lock.json` |"
+        )
+    if cheats_lock is not None:
+        lines.append(
+            f"| {cheats_lock['name']} (bundled offline cheat database, `/usr/share/rag/cheats.ragdb`) "
+            f"| {cheats_lock['version']} | {cheats_lock['license']} | `{cheats_lock['sha256']}` |"
         )
     lines += [
         "| C-BIOS (bundled open-source MSX fallback in blueMSX) | 0.23 | BSD-2-Clause | `/usr/share/doc/cbios/copyright` |",

@@ -5,6 +5,7 @@
 //! - Static (`--features static-core`, used on `wasm32-unknown-emscripten`): links directly to the
 //!   core's exported `retro_*` C symbols.
 
+use crate::cheats::{CheatHandler, CheatOp, CheatSet};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
@@ -37,6 +38,9 @@ pub const RETRO_DEVICE_ID_JOYPAD_MASK: c_uint = 256;
 
 pub const RETRO_MEMORY_SAVE_RAM: c_uint = 0;
 pub const RETRO_MEMORY_RTC: c_uint = 1;
+pub const RETRO_MEMORY_SYSTEM_RAM: c_uint = 2;
+
+const RETRO_MEMDESC_SYSTEM_RAM: u64 = 1 << 2;
 
 pub const RETRO_PIXEL_FORMAT_0RGB1555: c_int = 0;
 pub const RETRO_PIXEL_FORMAT_XRGB8888: c_int = 1;
@@ -134,6 +138,30 @@ struct RetroVariable {
 #[repr(C)]
 struct RetroRumbleInterface {
     set_rumble_state: Option<unsafe extern "C" fn(port: c_uint, effect: c_uint, strength: u16) -> bool>,
+}
+
+#[repr(C)]
+struct RetroMemoryDescriptor {
+    flags: u64,
+    ptr: *mut c_void,
+    offset: usize,
+    start: usize,
+    select: usize,
+    disconnect: usize,
+    len: usize,
+    addrspace: *const c_char,
+}
+
+#[repr(C)]
+struct RetroMemoryMap {
+    descriptors: *const RetroMemoryDescriptor,
+    num_descriptors: c_uint,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RamRegion {
+    base: *mut u8,
+    len: usize,
 }
 
 #[cfg(not(target_os = "emscripten"))]
@@ -255,6 +283,7 @@ struct CallbackState {
     vars_dirty: bool,
     system_dir: CString,
     save_dir: CString,
+    ram_regions: Vec<RamRegion>,
     verbose: bool,
 }
 
@@ -280,6 +309,7 @@ impl Default for CallbackState {
             vars_dirty: false,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
+            ram_regions: Vec::new(),
             verbose: false,
         }
     }
@@ -531,6 +561,26 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 }
                 true
             }
+            RETRO_ENVIRONMENT_SET_MEMORY_MAPS => {
+                st.ram_regions.clear();
+                if !data.is_null() {
+                    let map = unsafe { &*(data as *const RetroMemoryMap) };
+                    if !map.descriptors.is_null() && map.num_descriptors > 0 {
+                        let count = (map.num_descriptors as usize).min(256);
+                        let descs = unsafe { std::slice::from_raw_parts(map.descriptors, count) };
+                        for d in descs {
+                            if (d.flags & RETRO_MEMDESC_SYSTEM_RAM) != 0
+                                && !d.ptr.is_null()
+                                && d.len > 0
+                            {
+                                let base = unsafe { (d.ptr as *mut u8).add(d.offset) };
+                                st.ram_regions.push(RamRegion { base, len: d.len });
+                            }
+                        }
+                    }
+                }
+                true
+            }
             RETRO_ENVIRONMENT_SET_CORE_OPTIONS
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY
@@ -538,7 +588,6 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL
             | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
             | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
-            | RETRO_ENVIRONMENT_SET_MEMORY_MAPS
             | RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME
             | RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
             | RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS
@@ -973,6 +1022,9 @@ impl LibretroCore {
             meta: std::ptr::null(),
         };
 
+        CB_STATE.with(|cell| {
+            cell.borrow_mut().ram_regions.clear();
+        });
         let ok = unsafe { (self.fns.load_game)(&info) };
         if !ok {
             if let Some(tf) = temp_file {
@@ -1100,6 +1152,76 @@ impl LibretroCore {
         }
     }
 
+    /// True when this core exposes writable system RAM via `RETRO_ENVIRONMENT_SET_MEMORY_MAPS`
+    /// or `retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)` for `handler=1` RetroArch RAM cheats.
+    pub fn supports_ram_cheats(&self) -> bool {
+        if !self.game_loaded {
+            return false;
+        }
+        let has_mmaps = CB_STATE.with(|cell| !cell.borrow().ram_regions.is_empty());
+        if has_mmaps {
+            return true;
+        }
+        let size = unsafe { (self.fns.get_memory_size)(RETRO_MEMORY_SYSTEM_RAM) };
+        let ptr = unsafe { (self.fns.get_memory_data)(RETRO_MEMORY_SYSTEM_RAM) };
+        size > 0 && !ptr.is_null()
+    }
+
+    /// Total writable system RAM size exposed to `handler=1` RetroArch RAM cheats.
+    pub fn system_ram_size(&self) -> usize {
+        if !self.game_loaded {
+            return 0;
+        }
+        let mmap_total: usize = CB_STATE.with(|cell| {
+            cell.borrow()
+                .ram_regions
+                .iter()
+                .fold(0usize, |acc, r| acc.saturating_add(r.len))
+        });
+        if mmap_total > 0 {
+            return mmap_total;
+        }
+        let ptr = unsafe { (self.fns.get_memory_data)(RETRO_MEMORY_SYSTEM_RAM) };
+        if ptr.is_null() {
+            return 0;
+        }
+        unsafe { (self.fns.get_memory_size)(RETRO_MEMORY_SYSTEM_RAM) }
+    }
+
+    /// Read a byte from the linear RAM address space used by `handler=1` cheats (for testing/inspection).
+    pub fn read_system_ram_byte(&self, address: usize) -> Option<u8> {
+        let regions = self.collect_ram_regions();
+        let (base, offset) = seek_ram_region(&regions, address, 1)?;
+        Some(unsafe { *base.add(offset) })
+    }
+
+    /// Apply all enabled `handler=1` RetroArch RAM cheats directly against the core's RAM regions.
+    /// Returns the number of RAM write operations performed.
+    pub fn apply_retro_cheats(&mut self, cheats: &CheatSet) -> usize {
+        if !self.game_loaded || !cheats.has_enabled_retro_cheats() {
+            return 0;
+        }
+        let regions = self.collect_ram_regions();
+        if regions.is_empty() {
+            return 0;
+        }
+        unsafe { apply_retro_cheats_raw(cheats, &regions) }
+    }
+
+    fn collect_ram_regions(&self) -> Vec<RamRegion> {
+        let mapped = CB_STATE.with(|cell| cell.borrow().ram_regions.clone());
+        if !mapped.is_empty() {
+            return mapped;
+        }
+        let size = unsafe { (self.fns.get_memory_size)(RETRO_MEMORY_SYSTEM_RAM) };
+        let ptr = unsafe { (self.fns.get_memory_data)(RETRO_MEMORY_SYSTEM_RAM) };
+        if size > 0 && !ptr.is_null() {
+            vec![RamRegion { base: ptr as *mut u8, len: size }]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn set_skip_2d_when_layers(&self, skip: bool) {
         CB_STATE.with(|cell| {
             cell.borrow_mut().skip_2d_when_layers = skip;
@@ -1164,6 +1286,9 @@ fn copy_video_frame_from_cb(dst: &mut VideoFrame) -> bool {
 
 impl Drop for LibretroCore {
     fn drop(&mut self) {
+        CB_STATE.with(|cell| {
+            cell.borrow_mut().ram_regions.clear();
+        });
         unsafe {
             if self.game_loaded {
                 (self.fns.unload_game)();
@@ -1174,6 +1299,226 @@ impl Drop for LibretroCore {
             let _ = std::fs::remove_file(tf);
         }
     }
+}
+
+fn search_meta(memory_search_size: u8) -> (usize, u32, u8) {
+    match memory_search_size {
+        0 => (1, 0x01, 1),
+        1 => (1, 0x03, 2),
+        2 => (1, 0x0F, 4),
+        3 => (1, 0xFF, 8),
+        4 => (2, 0xFFFF, 8),
+        5 => (4, 0xFFFF_FFFF, 8),
+        _ => (1, 0xFF, 8),
+    }
+}
+
+fn seek_ram_region(regions: &[RamRegion], address: usize, size: usize) -> Option<(*mut u8, usize)> {
+    let mut start = 0usize;
+    for r in regions {
+        if let Some(rel) = address.checked_sub(start) {
+            if rel < r.len {
+                if size <= r.len - rel {
+                    return Some((r.base, rel));
+                }
+                return None;
+            }
+        }
+        start = start.saturating_add(r.len);
+    }
+    None
+}
+
+unsafe fn apply_retro_cheats_raw(cheats: &CheatSet, regions: &[RamRegion]) -> usize {
+    let total_size: usize = regions.iter().fold(0usize, |acc, r| acc.saturating_add(r.len));
+    if total_size == 0 {
+        return 0;
+    }
+
+    let mut writes = 0usize;
+    let mut run_cheat = true;
+
+    for entry in &cheats.entries {
+        if entry.handler != CheatHandler::Retro || !entry.enabled {
+            continue;
+        }
+        if !run_cheat {
+            run_cheat = true;
+            continue;
+        }
+
+        let (bytes_per_item, mask, bits) = search_meta(entry.memory_search_size);
+        let mut idx = entry.address as usize;
+        let Some((base, rel)) = seek_ram_region(regions, idx, bytes_per_item) else {
+            if matches!(
+                entry.cheat_type,
+                CheatOp::RunNextIfEq
+                    | CheatOp::RunNextIfNeq
+                    | CheatOp::RunNextIfLt
+                    | CheatOp::RunNextIfGt
+            ) {
+                run_cheat = false;
+            }
+            continue;
+        };
+
+        let curr_val: u32 = match bytes_per_item {
+            2 => {
+                let b0 = unsafe { *base.add(rel) } as u32;
+                let b1 = unsafe { *base.add(rel + 1) } as u32;
+                if entry.big_endian { (b0 << 8) | b1 } else { b0 | (b1 << 8) }
+            }
+            4 => {
+                let b0 = unsafe { *base.add(rel) } as u32;
+                let b1 = unsafe { *base.add(rel + 1) } as u32;
+                let b2 = unsafe { *base.add(rel + 2) } as u32;
+                let b3 = unsafe { *base.add(rel + 3) } as u32;
+                if entry.big_endian {
+                    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+                } else {
+                    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+                }
+            }
+            _ => u32::from(unsafe { *base.add(rel) }),
+        };
+
+        let mut set_value = false;
+        let mut value_to_set = 0u32;
+        match entry.cheat_type {
+            CheatOp::Disabled => {}
+            CheatOp::SetToValue => {
+                set_value = true;
+                value_to_set = entry.value;
+            }
+            CheatOp::IncreaseValue => {
+                set_value = true;
+                value_to_set = curr_val.wrapping_add(entry.value);
+            }
+            CheatOp::DecreaseValue => {
+                set_value = true;
+                value_to_set = curr_val.wrapping_sub(entry.value);
+            }
+            CheatOp::RunNextIfEq => {
+                if curr_val != entry.value {
+                    run_cheat = false;
+                }
+            }
+            CheatOp::RunNextIfNeq => {
+                if curr_val == entry.value {
+                    run_cheat = false;
+                }
+            }
+            CheatOp::RunNextIfLt => {
+                // RetroArch semantics: RUN_NEXT_IF_LT holds when cheat.value < curr_val.
+                if !(entry.value < curr_val) {
+                    run_cheat = false;
+                }
+            }
+            CheatOp::RunNextIfGt => {
+                // RetroArch semantics: RUN_NEXT_IF_GT holds when cheat.value > curr_val.
+                if !(entry.value > curr_val) {
+                    run_cheat = false;
+                }
+            }
+        }
+
+        if !set_value {
+            continue;
+        }
+
+        let repeats = entry.repeat_count.clamp(1, 1024);
+        let mut addr_mask = entry.address_bit_position;
+        if bits < 8 && addr_mask == 0 {
+            addr_mask = mask as u8;
+        }
+
+        for _ in 0..repeats {
+            let Some((wbase, wrel)) = seek_ram_region(regions, idx, bytes_per_item) else {
+                break;
+            };
+            match bytes_per_item {
+                2 => {
+                    if entry.big_endian {
+                        unsafe {
+                            *wbase.add(wrel) = ((value_to_set >> 8) & 0xFF) as u8;
+                            *wbase.add(wrel + 1) = (value_to_set & 0xFF) as u8;
+                        }
+                    } else {
+                        unsafe {
+                            *wbase.add(wrel) = (value_to_set & 0xFF) as u8;
+                            *wbase.add(wrel + 1) = ((value_to_set >> 8) & 0xFF) as u8;
+                        }
+                    }
+                }
+                4 => {
+                    if entry.big_endian {
+                        unsafe {
+                            *wbase.add(wrel) = ((value_to_set >> 24) & 0xFF) as u8;
+                            *wbase.add(wrel + 1) = ((value_to_set >> 16) & 0xFF) as u8;
+                            *wbase.add(wrel + 2) = ((value_to_set >> 8) & 0xFF) as u8;
+                            *wbase.add(wrel + 3) = (value_to_set & 0xFF) as u8;
+                        }
+                    } else {
+                        unsafe {
+                            *wbase.add(wrel) = (value_to_set & 0xFF) as u8;
+                            *wbase.add(wrel + 1) = ((value_to_set >> 8) & 0xFF) as u8;
+                            *wbase.add(wrel + 2) = ((value_to_set >> 16) & 0xFF) as u8;
+                            *wbase.add(wrel + 3) = ((value_to_set >> 24) & 0xFF) as u8;
+                        }
+                    }
+                }
+                _ => {
+                    if bits < 8 {
+                        let mut cur = unsafe { *wbase.add(wrel) };
+                        for bitpos in 0..8u8 {
+                            if ((addr_mask >> bitpos) & 1) != 0 {
+                                cur &= !(1u8 << bitpos);
+                                cur |= (((value_to_set >> bitpos) & 1) as u8) << bitpos;
+                            }
+                        }
+                        unsafe { *wbase.add(wrel) = cur };
+                    } else {
+                        unsafe { *wbase.add(wrel) = (value_to_set & 0xFF) as u8 };
+                    }
+                }
+            }
+            writes += 1;
+
+            value_to_set = value_to_set.wrapping_add_signed(entry.repeat_add_to_value);
+            if mask != 0 && mask != u32::MAX {
+                value_to_set &= mask;
+            }
+            if bits < 8 {
+                let shift = bits as u32;
+                for _ in 0..entry.repeat_add_to_address.min(64) {
+                    addr_mask = addr_mask.wrapping_shl(shift);
+                    if addr_mask == 0 {
+                        addr_mask = mask as u8;
+                        idx = idx.saturating_add(1);
+                    }
+                }
+            } else {
+                idx = idx.saturating_add(
+                    (entry.repeat_add_to_address as usize).saturating_mul(bytes_per_item),
+                );
+            }
+            idx %= total_size;
+        }
+    }
+    writes
+}
+
+/// Safe slice-based wrapper around the RetroArch `handler=1` RAM engine (used by unit tests).
+pub fn apply_retro_cheats_to_slices(cheats: &CheatSet, slices: &mut [&mut [u8]]) -> usize {
+    let regions: Vec<RamRegion> = slices
+        .iter_mut()
+        .filter(|s| !s.is_empty())
+        .map(|s| RamRegion { base: s.as_mut_ptr(), len: s.len() })
+        .collect();
+    if regions.is_empty() {
+        return 0;
+    }
+    unsafe { apply_retro_cheats_raw(cheats, &regions) }
 }
 
 #[cfg(test)]
@@ -1297,5 +1642,109 @@ mod tests {
 
             assert!(!on_environment(RETRO_ENVIRONMENT_SET_ROTATION, std::ptr::null_mut()));
         }
+    }
+
+    #[test]
+    fn retro_ram_cheats_patch_multi_region_bit_width_endian_repeat_and_conditionals() {
+        let mut r0 = vec![0u8; 32];
+        let mut r1 = vec![0u8; 32];
+        r0[4] = 0xA0; // high nibble 0xA, low nibble 0x0
+        r0[10] = 5;   // condition target
+
+        let cht = r#"
+cheats = 6
+cheat0_desc = "4-bit low nibble"
+cheat0_handler = 1
+cheat0_address = 4
+cheat0_value = 9
+cheat0_memory_search_size = 2
+cheat0_address_bit_position = 15
+cheat0_enable = true
+cheat1_desc = "16-bit big endian in region 1"
+cheat1_handler = 1
+cheat1_address = 34
+cheat1_value = 0x1234
+cheat1_memory_search_size = 4
+cheat1_big_endian = true
+cheat1_enable = true
+cheat2_desc = "Repeat 3x 8-bit"
+cheat2_handler = 1
+cheat2_address = 16
+cheat2_value = 10
+cheat2_memory_search_size = 3
+cheat2_repeat_count = 3
+cheat2_repeat_add_to_address = 2
+cheat2_repeat_add_to_value = 5
+cheat2_enable = true
+cheat3_desc = "Conditional false (skip next)"
+cheat3_handler = 1
+cheat3_address = 10
+cheat3_value = 99
+cheat3_cheat_type = 4
+cheat3_enable = true
+cheat4_desc = "Should be skipped"
+cheat4_handler = 1
+cheat4_address = 11
+cheat4_value = 77
+cheat4_enable = true
+cheat5_desc = "Out of bounds must not crash"
+cheat5_handler = 1
+cheat5_address = 9999
+cheat5_value = 1
+cheat5_enable = true
+"#;
+        let cs = CheatSet::parse(cht);
+        let writes = apply_retro_cheats_to_slices(&cs, &mut [&mut r0, &mut r1]);
+        assert_eq!(writes, 5);
+        assert_eq!(r0[4], 0xA9, "high nibble preserved, low nibble set to 9");
+        assert_eq!(&r1[2..4], &[0x12, 0x34], "16-bit big-endian across second region");
+        assert_eq!((r0[16], r0[18], r0[20]), (10, 15, 20), "repeat stride and value delta");
+        assert_eq!(r0[11], 0, "cheat4 must be skipped when cheat3 condition is false");
+    }
+
+    #[test]
+    fn memory_map_callback_records_only_system_ram_descriptors() {
+        CB_STATE.with(|cell| *cell.borrow_mut() = CallbackState::default());
+        let mut sys_buf = [0u8; 64];
+        let mut vram_buf = [0u8; 64];
+        let descs = [
+            RetroMemoryDescriptor {
+                flags: RETRO_MEMDESC_SYSTEM_RAM,
+                ptr: sys_buf.as_mut_ptr() as *mut c_void,
+                offset: 8,
+                start: 0,
+                select: 0,
+                disconnect: 0,
+                len: 32,
+                addrspace: std::ptr::null(),
+            },
+            RetroMemoryDescriptor {
+                flags: 1 << 4, // VIDEO_RAM (must be ignored)
+                ptr: vram_buf.as_mut_ptr() as *mut c_void,
+                offset: 0,
+                start: 0,
+                select: 0,
+                disconnect: 0,
+                len: 64,
+                addrspace: std::ptr::null(),
+            },
+        ];
+        let map = RetroMemoryMap {
+            descriptors: descs.as_ptr(),
+            num_descriptors: descs.len() as c_uint,
+        };
+        unsafe {
+            assert!(on_environment(
+                RETRO_ENVIRONMENT_SET_MEMORY_MAPS,
+                &map as *const _ as *mut c_void
+            ));
+        }
+        CB_STATE.with(|cell| {
+            let st = cell.borrow();
+            assert_eq!(st.ram_regions.len(), 1);
+            assert_eq!(st.ram_regions[0].len, 32);
+            assert_eq!(st.ram_regions[0].base, unsafe { sys_buf.as_mut_ptr().add(8) });
+        });
+        CB_STATE.with(|cell| cell.borrow_mut().ram_regions.clear());
     }
 }
