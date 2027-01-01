@@ -813,9 +813,6 @@ impl EmulatorSession {
         if self.core_id.supports_emu_cheats() {
             self.core.apply_cheats(&self.cheats.to_emu_pairs());
         }
-        if self.cheats.has_enabled_retro_cheats() {
-            let _ = self.core.apply_retro_cheats(&self.cheats);
-        }
     }
 
     /// Bind an auto-matched built-in cheat pack in memory (all entries OFF) without touching
@@ -852,12 +849,8 @@ impl EmulatorSession {
         if finish_cheat_toggle_transition(&mut self.cheats, idx, &mut self.replay_rec) {
             let enabled = self.cheats.entries[idx].enabled;
             self.cheats_persisted = true;
-            if self.cheats.entries[idx].handler == CheatHandler::Emulator {
-                if emu_ok {
-                    self.core.apply_cheats(&self.cheats.to_emu_pairs());
-                }
-            } else if enabled {
-                let _ = self.core.apply_retro_cheats(&self.cheats);
+            if self.cheats.entries[idx].handler == CheatHandler::Emulator && emu_ok {
+                self.core.apply_cheats(&self.cheats.to_emu_pairs());
             }
             let _ = self.store.save_cheats_file(&self.cheats);
             Some(enabled)

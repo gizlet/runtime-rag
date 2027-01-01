@@ -205,6 +205,45 @@ fn real_cores_auto_match_cheats_db_and_apply_dual_engine_ram_and_emu_cheats() {
     inc_entry.cheat_type = rag_core::CheatOp::IncreaseValue;
     nes_sess.add_cheat(inc_entry);
     let baseline = nes_sess.core.read_system_ram_byte(17).unwrap();
+    assert_eq!(
+        baseline, 0,
+        "adding a RAM cheat while paused must not mutate RAM before stepping a frame"
+    );
+    // Adding an unrelated disabled cheat while paused must also not re-execute existing RAM rules.
+    nes_sess.add_cheat(CheatEntry::new_emulator("Disabled Custom", "APZLGK", false));
+    assert_eq!(
+        nes_sess.core.read_system_ram_byte(17),
+        Some(0),
+        "editing cheat config while paused must not run arithmetic RAM rules"
+    );
+    // Editing a disabled cheat via ManualForm must preserve its disabled state.
+    let edit_idx = nes_sess.cheats.entries.len() - 1;
+    apply_overlay_msg_with_cheats(
+        OverlayMsg::Cheat(CheatMsg::EditFromDetail(edit_idx)),
+        &mut nes_sess,
+        &mut panel,
+        Some(&synth_db),
+        &UiStrings::ZH,
+        &mut quit,
+    );
+    apply_overlay_msg_with_cheats(
+        OverlayMsg::Cheat(CheatMsg::SaveManualForm),
+        &mut nes_sess,
+        &mut panel,
+        Some(&synth_db),
+        &UiStrings::ZH,
+        &mut quit,
+    );
+    assert!(
+        !nes_sess.cheats.entries[edit_idx].enabled,
+        "saving edits to a disabled cheat must keep it disabled"
+    );
+    assert!(nes_sess.remove_cheat(edit_idx));
+    assert_eq!(
+        nes_sess.core.read_system_ram_byte(17),
+        Some(0),
+        "removing a cheat while paused must not run arithmetic RAM rules"
+    );
     let dt = 1.0 / f64::from(nes_sess.fps());
     for _ in 0..75 {
         nes_sess.step_display_tick(dt, 0, 1.0);

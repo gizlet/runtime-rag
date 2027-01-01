@@ -1111,12 +1111,16 @@ pub fn apply_cheat_msg(
             } else {
                 draft_desc.trim().to_string()
             };
+            let keep_enabled = match *editing_idx {
+                Some(idx) => session.cheats.entries.get(idx).is_some_and(|e| e.enabled),
+                None => true,
+            };
             let parsed = match CheatSet::parse_manual_input(
                 &desc,
                 draft_code,
                 session.supports_emu_cheats(),
                 session.supports_ram_cheats(),
-                true,
+                keep_enabled,
             ) {
                 Ok(e) => e,
                 Err(err) => return Some(err),
