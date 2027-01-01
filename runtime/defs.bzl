@@ -127,6 +127,37 @@ rag_launcher = rule(
     },
 )
 
+def _rag_cheats_db_impl(ctx):
+    out_db = ctx.outputs.out_db
+    out_license = ctx.outputs.out_license
+    ctx.actions.run_shell(
+        inputs = [ctx.file._script, ctx.file.lock, ctx.file.archive],
+        outputs = [out_db, out_license],
+        command = 'python3 -I "$1" --lock "$2" --archive "$3" --out-db "$4" --out-license "$5"',
+        arguments = [
+            ctx.file._script.path,
+            ctx.file.lock.path,
+            ctx.file.archive.path,
+            out_db.path,
+            out_license.path,
+        ],
+        use_default_shell_env = True,
+        mnemonic = "RagCheatsDb",
+        progress_message = "Compiling offline cheats.ragdb",
+    )
+    return [DefaultInfo(files = depset([out_db, out_license]))]
+
+rag_cheats_db = rule(
+    implementation = _rag_cheats_db_impl,
+    attrs = {
+        "lock": attr.label(mandatory = True, allow_single_file = True),
+        "archive": attr.label(mandatory = True, allow_single_file = True),
+        "out_db": attr.output(mandatory = True),
+        "out_license": attr.output(mandatory = True),
+        "_script": attr.label(default = "//:scripts/build_cheats_db.py", allow_single_file = True),
+    },
+)
+
 def _rag_runtime_impl(ctx):
     out = ctx.outputs.out
     inputs = {
@@ -136,6 +167,8 @@ def _rag_runtime_impl(ctx):
         ctx.file.rag_bin: "rag",
         ctx.file.notices: "frontend-notices.tar",
         ctx.file.license_file: "LICENSE",
+        ctx.file.cheats_db: "cheats.ragdb",
+        ctx.file.cheats_license: "libretro-database.copyright",
     }
     for info in ctx.files.core_infos:
         inputs[info] = "info/" + info.basename
@@ -162,6 +195,8 @@ rag_runtime = rule(
         "rag_bin": attr.label(mandatory = True, allow_single_file = True),
         "notices": attr.label(mandatory = True, allow_single_file = True),
         "license_file": attr.label(mandatory = True, allow_single_file = True),
+        "cheats_db": attr.label(mandatory = True, allow_single_file = True),
+        "cheats_license": attr.label(mandatory = True, allow_single_file = True),
         "out": attr.output(mandatory = True),
         "root": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),
         "_script": attr.label(default = ":build_runtime.sh", allow_single_file = True),

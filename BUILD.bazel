@@ -4,6 +4,7 @@ exports_files([
     "LICENSE",
     "gizlet.toml",
     "include/gizlet_layers.h",
+    "scripts/build_cheats_db.py",
     "cores/cores.lock.json",
     "cores/patches/nestopia-gizlet-layers.patch",
     "cores/patches/gambatte-gizlet-layers.patch",

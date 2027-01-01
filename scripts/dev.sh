@@ -115,7 +115,7 @@ case ${1:-} in
         "$bazel" build \
             --repo_env=RAG_ARM64_BIN --repo_env=RAG_ARM64_SHA256 \
             --repo_env=RAG_ARM64_NOTICES --repo_env=RAG_ARM64_NOTICES_SHA256 \
-            //runtime:launcher //runtime:runtime
+            //runtime:launcher //runtime:cheats_db //runtime:runtime
         mkdir -p "$dist" "$dist/sources"
         staging=$(mktemp -d)
         docs_tmp=$(mktemp -d)
@@ -123,6 +123,7 @@ case ${1:-} in
         mkdir -p "$staging/bin" "$staging/licenses"
         install -m 755 bazel-bin/runtime/launch "$staging/bin/launch"
         install -m 644 bazel-bin/runtime/runtime.sqfs "$staging/runtime.sqfs"
+        install -m 644 bazel-bin/runtime/libretro-database.copyright "$staging/licenses/libretro-database-CC-BY-SA-4.0.txt"
         install -m 644 LICENSE "$staging/licenses/io.gizlet.runtime-rag-MIT.txt"
         install -m 644 "$project/build/frontend-notices/rayui/copyright" "$staging/licenses/rayui-MIT.txt"
         install -m 644 "$project/build/frontend-notices/gizlet-device-input/copyright" "$staging/licenses/gizlet-device-input-MIT.txt"
@@ -134,7 +135,7 @@ case ${1:-} in
 
         extract_docs_from_sqfs "$staging/runtime.sqfs" "$docs_tmp"
         "$python" scripts/notice.py cores/cores.lock.json runtime/sources.lock.json \
-            "$docs_tmp/usr/share/doc" "$version" "$staging/NOTICE.md"
+            "$docs_tmp/usr/share/doc" "$version" "$staging/NOTICE.md" runtime/cheats.lock.json
         cp "$staging/NOTICE.md" "$dist/sources/io.gizlet.runtime-rag-$version-NOTICE.md"
 
         "$python" scripts/pack.py "$staging" "$dist"

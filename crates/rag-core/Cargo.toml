@@ -1,6 +1,6 @@
 [package]
 name = "rag-core"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -11,6 +11,7 @@ default = []
 static-core = []
 
 [dependencies]
+crc32fast = "1"
 lz4_flex = { version = "0.11", default-features = false }
 png = "0.17"
 serde = { version = "1", features = ["derive"] }

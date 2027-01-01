@@ -1,0 +1,192 @@
+{
+  "name": "libretro-database",
+  "version": "git-ebd05369",
+  "commit": "ebd053693daaf0b355afad39ef9a0d4d0c892f2f",
+  "license": "CC-BY-SA-4.0",
+  "filename": "libretro-database-ebd05369.tar.gz",
+  "urls": [
+    "https://codeload.github.com/libretro/libretro-database/tar.gz/ebd053693daaf0b355afad39ef9a0d4d0c892f2f",
+    "https://github.com/libretro/libretro-database/archive/ebd053693daaf0b355afad39ef9a0d4d0c892f2f.tar.gz"
+  ],
+  "sha256": "eaac1e38499ccbe4d601de33b3de1d8da34b67be0b3d5eac740f20e73a7f3e43",
+  "platforms": [
+    {
+      "id": 1,
+      "slug": "nes",
+      "cht_dirs": [
+        "Nintendo - Nintendo Entertainment System",
+        "Nintendo - Family Computer Disk System"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Nintendo - Nintendo Entertainment System.dat",
+        "metadat/no-intro/Nintendo - Family Computer Disk System.dat"
+      ]
+    },
+    {
+      "id": 2,
+      "slug": "gb",
+      "cht_dirs": [
+        "Nintendo - Game Boy",
+        "Nintendo - Game Boy Color"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Nintendo - Game Boy.dat",
+        "metadat/no-intro/Nintendo - Game Boy Color.dat"
+      ]
+    },
+    {
+      "id": 3,
+      "slug": "gba",
+      "cht_dirs": [
+        "Nintendo - Game Boy Advance"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Nintendo - Game Boy Advance.dat"
+      ]
+    },
+    {
+      "id": 4,
+      "slug": "snes",
+      "cht_dirs": [
+        "Nintendo - Super Nintendo Entertainment System"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Nintendo - Super Nintendo Entertainment System.dat"
+      ]
+    },
+    {
+      "id": 5,
+      "slug": "pce",
+      "cht_dirs": [
+        "NEC - PC Engine - TurboGrafx 16",
+        "NEC - PC Engine CD - TurboGrafx-CD",
+        "NEC - PC Engine SuperGrafx"
+      ],
+      "dat_files": [
+        "metadat/no-intro/NEC - PC Engine - TurboGrafx 16.dat",
+        "metadat/no-intro/NEC - PC Engine SuperGrafx.dat",
+        "metadat/redump/NEC - PC Engine CD - TurboGrafx-CD.dat"
+      ]
+    },
+    {
+      "id": 6,
+      "slug": "wswan",
+      "cht_dirs": [
+        "Bandai - WonderSwan",
+        "Bandai - WonderSwan Color"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Bandai - WonderSwan.dat",
+        "metadat/no-intro/Bandai - WonderSwan Color.dat"
+      ]
+    },
+    {
+      "id": 7,
+      "slug": "md",
+      "cht_dirs": [
+        "Sega - Mega Drive - Genesis"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Sega - Mega Drive - Genesis.dat"
+      ]
+    },
+    {
+      "id": 8,
+      "slug": "sms",
+      "cht_dirs": [
+        "Sega - Master System - Mark III",
+        "Sega - SG-1000"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Sega - Master System - Mark III.dat",
+        "metadat/no-intro/Sega - SG-1000.dat"
+      ]
+    },
+    {
+      "id": 9,
+      "slug": "gg",
+      "cht_dirs": [
+        "Sega - Game Gear"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Sega - Game Gear.dat"
+      ]
+    },
+    {
+      "id": 10,
+      "slug": "segacd",
+      "cht_dirs": [
+        "Sega - Mega-CD - Sega CD"
+      ],
+      "dat_files": [
+        "metadat/redump/Sega - Mega-CD - Sega CD.dat"
+      ]
+    },
+    {
+      "id": 11,
+      "slug": "sega32x",
+      "cht_dirs": [
+        "Sega - 32X"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Sega - 32X.dat"
+      ]
+    },
+    {
+      "id": 12,
+      "slug": "atari2600",
+      "cht_dirs": [
+        "Atari - 2600"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Atari - 2600.dat"
+      ]
+    },
+    {
+      "id": 13,
+      "slug": "ngp",
+      "cht_dirs": [
+        "SNK - Neo Geo Pocket",
+        "SNK - Neo Geo Pocket Color"
+      ],
+      "dat_files": [
+        "metadat/no-intro/SNK - Neo Geo Pocket.dat",
+        "metadat/no-intro/SNK - Neo Geo Pocket Color.dat"
+      ]
+    },
+    {
+      "id": 14,
+      "slug": "lynx",
+      "cht_dirs": [
+        "Atari - Lynx"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Atari - Lynx.dat"
+      ]
+    },
+    {
+      "id": 15,
+      "slug": "vboy",
+      "cht_dirs": [
+        "Nintendo - Virtual Boy"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Nintendo - Virtual Boy.dat"
+      ]
+    },
+    {
+      "id": 16,
+      "slug": "msx",
+      "cht_dirs": [
+        "Microsoft - MSX",
+        "Microsoft - MSX2",
+        "Coleco - ColecoVision"
+      ],
+      "dat_files": [
+        "metadat/no-intro/Microsoft - MSX.dat",
+        "metadat/no-intro/Microsoft - MSX2.dat",
+        "metadat/no-intro/Coleco - ColecoVision.dat"
+      ]
+    }
+  ]
+}

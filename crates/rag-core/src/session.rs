@@ -1,12 +1,12 @@
 //! High-level emulator session uniting libretro core, Rewind ring, Highlight Replay,
 //! Run-Ahead, WSOLA audio stretching, battery SRAM, screenshot save slots, and cheats.
 
-use crate::cheats::CheatSet;
+use crate::cheats::{CheatEntry, CheatHandler, CheatSet, CheatSourceMeta};
 use crate::core_id::CoreId;
 use crate::libretro::{LayerFrame, LibretroCore, VideoFrame};
 use crate::replay::{write_png_rgba, ReplayPlayback, ReplayRecorder, SEGMENT_FRAMES};
 use crate::rewind::RewindBuffer;
-use crate::rom::LoadedRom;
+use crate::rom::{LoadedRom, RomFingerprint};
 use crate::saves::{now_unix, DisplayModeId, GameMeta, RagConfig, SaveStore, MANUAL_SLOTS};
 use crate::wsola::{StereoResampler, WsolaStretcher, OUTPUT_SAMPLE_RATE};
 use std::path::{Path, PathBuf};
@@ -131,6 +131,10 @@ pub struct EmulatorSession {
     session_display_mode: Option<DisplayModeId>,
     pub meta: GameMeta,
     pub cheats: CheatSet,
+    /// True once `cheats` has been loaded from or saved to `/save/cheats/<stem>.cht`.
+    /// Auto-matched built-in packs start in memory (`false`) until the player mutates them.
+    pub cheats_persisted: bool,
+    rom_fingerprint: RomFingerprint,
     pub rewind: RewindBuffer,
     pub replay_rec: ReplayRecorder,
     pub replay_play: Option<ReplayPlayback>,
@@ -186,6 +190,95 @@ fn finish_cheat_toggle_transition(cheats: &mut CheatSet, idx: usize, replay_rec:
     } else {
         false
     }
+}
+
+/// Locate a read-only package-bundled `.cht` file under `<rom_dir>/cheats/` or `/run/content/cheats/`.
+fn load_bundled_cheats(rom_path: &Path, rom_stem: &str) -> Option<CheatSet> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = rom_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            dirs.push(parent.join("cheats"));
+        }
+    }
+    let content_cheats = PathBuf::from("/run/content/cheats");
+    if !dirs.iter().any(|d| d == &content_cheats) {
+        dirs.push(content_cheats.clone());
+    }
+
+    let exact_name = format!("{rom_stem}.cht");
+    for dir in dirs {
+        let allow_generic_name = dir == content_cheats;
+        if let Some(cs) = load_matching_bundled_cheat_from_dir(&dir, &exact_name, allow_generic_name) {
+            return Some(cs);
+        }
+    }
+    None
+}
+
+fn load_matching_bundled_cheat_from_dir(
+    dir: &Path,
+    exact_name: &str,
+    allow_generic_name: bool,
+) -> Option<CheatSet> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let exact = dir.join(exact_name);
+    if exact.is_file() {
+        if let Some(mut cs) = CheatSet::load_file(&exact) {
+            for e in &mut cs.entries {
+                e.enabled = false;
+            }
+            cs.source = CheatSourceMeta::Bundled;
+            return Some(cs);
+        }
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    entries.sort();
+
+    // Case-insensitive `<rom_stem>.cht` match (never pick another game's `.cht`).
+    for cand in &entries {
+        if cand
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(exact_name))
+        {
+            if let Some(mut cs) = CheatSet::load_file(cand) {
+                for e in &mut cs.entries {
+                    e.enabled = false;
+                }
+                cs.source = CheatSourceMeta::Bundled;
+                return Some(cs);
+            }
+        }
+    }
+
+    // Only inside single-cartridge `/run/content/cheats/`, also accept explicit `cheats.cht`.
+    if allow_generic_name {
+        for cand in &entries {
+            if cand
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("cheats.cht"))
+            {
+                if let Some(mut cs) = CheatSet::load_file(cand) {
+                    for e in &mut cs.entries {
+                        e.enabled = false;
+                    }
+                    cs.source = CheatSourceMeta::Bundled;
+                    return Some(cs);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Terminate active Highlight Replay when the player explicitly takes over live play at a
@@ -528,10 +621,17 @@ impl EmulatorSession {
             }
         }
 
-        // Load and apply cheats from `/save/cheats/<stem>.cht`.
-        let cheats = CheatSet::load_file(&store.cheats_path());
-        if !cheats.entries.is_empty() {
-            core.apply_cheats(&cheats.to_core_pairs());
+        // Load cheats: (1) user `/save/cheats/<stem>.cht`, (2) package-bundled `/run/content/cheats/`.
+        let rom_fingerprint = rom.fingerprint(core_id);
+        let (cheats, cheats_persisted) = if let Some(saved) = CheatSet::load_file(&store.cheats_path()) {
+            (saved, true)
+        } else if let Some(bundled) = load_bundled_cheats(&rom.source_path, &rom.stem) {
+            (bundled, false)
+        } else {
+            (CheatSet::default(), false)
+        };
+        if core_id.supports_emu_cheats() && !cheats.entries.is_empty() {
+            core.apply_cheats(&cheats.to_emu_pairs());
         }
 
         // Auto-resume from `/save/states/auto.state` when enabled. If the core rejects an
@@ -569,8 +669,8 @@ impl EmulatorSession {
                             last_rtc_hash = fnv1a_64(rtc);
                         }
                     }
-                    if !cheats.entries.is_empty() {
-                        core.apply_cheats(&cheats.to_core_pairs());
+                    if core_id.supports_emu_cheats() && !cheats.entries.is_empty() {
+                        core.apply_cheats(&cheats.to_emu_pairs());
                     }
                 }
             }
@@ -591,6 +691,8 @@ impl EmulatorSession {
             session_display_mode,
             meta,
             cheats,
+            cheats_persisted,
+            rom_fingerprint,
             rewind: RewindBuffer::default(),
             replay_rec: ReplayRecorder::default(),
             replay_play: None,
@@ -695,11 +797,133 @@ impl EmulatorSession {
         self.core_id == CoreId::Gambatte && self.rom.is_dmg_gb()
     }
 
-    pub fn toggle_cheat(&mut self, idx: usize) {
+    pub fn rom_fingerprint(&self) -> &RomFingerprint {
+        &self.rom_fingerprint
+    }
+
+    pub fn supports_emu_cheats(&self) -> bool {
+        self.core_id.supports_emu_cheats()
+    }
+
+    pub fn supports_ram_cheats(&self) -> bool {
+        self.core.supports_ram_cheats()
+    }
+
+    fn sync_cheats_to_core(&mut self) {
+        if self.core_id.supports_emu_cheats() {
+            self.core.apply_cheats(&self.cheats.to_emu_pairs());
+        }
+    }
+
+    /// Bind an auto-matched built-in cheat pack in memory (all entries OFF) without touching
+    /// `/save/cheats/` until the player toggles or edits a cheat.
+    pub fn bind_preview_cheats(&mut self, mut set: CheatSet) {
+        for e in &mut set.entries {
+            e.enabled = false;
+        }
+        self.cheats = set;
+        self.cheats_persisted = false;
+    }
+
+    /// Replace the active cheat pack (e.g. chosen from the offline library) and persist it.
+    pub fn replace_cheats(&mut self, mut set: CheatSet) {
+        for e in &mut set.entries {
+            e.enabled = false;
+        }
+        self.cheats = set;
+        self.cheats_persisted = true;
+        self.replay_rec.clear();
+        self.sync_cheats_to_core();
+        let _ = self.store.save_cheats_file(&self.cheats);
+    }
+
+    /// Toggle cheat `idx`. Returns `Some(new_enabled)` if supported and toggled, or `None` if unsupported.
+    pub fn toggle_cheat(&mut self, idx: usize) -> Option<bool> {
+        let emu_ok = self.supports_emu_cheats();
+        let ram_ok = self.supports_ram_cheats();
+        if let Some(entry) = self.cheats.entries.get(idx) {
+            if !entry.enabled && !entry.is_supported(emu_ok, ram_ok) {
+                return None;
+            }
+        }
         if finish_cheat_toggle_transition(&mut self.cheats, idx, &mut self.replay_rec) {
-            self.core.apply_cheats(&self.cheats.to_core_pairs());
+            let enabled = self.cheats.entries[idx].enabled;
+            self.cheats_persisted = true;
+            if self.cheats.entries[idx].handler == CheatHandler::Emulator && emu_ok {
+                self.core.apply_cheats(&self.cheats.to_emu_pairs());
+            }
+            let _ = self.store.save_cheats_file(&self.cheats);
+            Some(enabled)
+        } else {
+            None
+        }
+    }
+
+    pub fn add_cheat(&mut self, mut entry: CheatEntry) {
+        entry.custom = true;
+        if self.cheats.source == CheatSourceMeta::None {
+            self.cheats.source = CheatSourceMeta::Custom;
+        }
+        self.cheats.entries.push(entry);
+        self.cheats_persisted = true;
+        self.replay_rec.clear();
+        self.sync_cheats_to_core();
+        let _ = self.store.save_cheats_file(&self.cheats);
+    }
+
+    pub fn edit_cheat(&mut self, idx: usize, mut updated: CheatEntry) -> bool {
+        let Some(slot) = self.cheats.entries.get_mut(idx) else {
+            return false;
+        };
+        updated.custom = slot.custom;
+        *slot = updated;
+        self.cheats_persisted = true;
+        self.replay_rec.clear();
+        self.sync_cheats_to_core();
+        let _ = self.store.save_cheats_file(&self.cheats);
+        true
+    }
+
+    pub fn remove_cheat(&mut self, idx: usize) -> bool {
+        if idx >= self.cheats.entries.len() {
+            return false;
+        }
+        self.cheats.entries.remove(idx);
+        self.cheats_persisted = true;
+        self.replay_rec.clear();
+        self.sync_cheats_to_core();
+        if self.cheats.entries.is_empty() {
+            let _ = std::fs::remove_file(self.store.cheats_path());
+            self.cheats.source = CheatSourceMeta::None;
+            self.cheats_persisted = false;
+        } else {
             let _ = self.store.save_cheats_file(&self.cheats);
         }
+        true
+    }
+
+    pub fn disable_all_cheats(&mut self) -> usize {
+        let n = self.cheats.disable_all();
+        if n > 0 {
+            self.replay_rec.clear();
+            if self.core_id.supports_emu_cheats() {
+                self.core.apply_cheats(&self.cheats.to_emu_pairs());
+            }
+            if self.cheats_persisted {
+                let _ = self.store.save_cheats_file(&self.cheats);
+            }
+        }
+        n
+    }
+
+    pub fn clear_cheats(&mut self) {
+        self.cheats = CheatSet::default();
+        self.cheats_persisted = false;
+        self.replay_rec.clear();
+        if self.core_id.supports_emu_cheats() {
+            self.core.apply_cheats(&[]);
+        }
+        let _ = std::fs::remove_file(self.store.cheats_path());
     }
 
     /// Adjust core audio resampling ratio gently (`0.975..=1.025`) for Dynamic Rate Control,
@@ -780,6 +1004,14 @@ impl EmulatorSession {
         }
     }
 
+    /// Apply enabled RetroArch `handler=1` RAM cheats before advancing the core by one frame.
+    #[inline]
+    fn apply_retro_cheats_if_enabled(&mut self) {
+        if self.cheats.has_enabled_retro_cheats() {
+            let _ = self.core.apply_retro_cheats(&self.cheats);
+        }
+    }
+
     fn step_live_frame(&mut self, joypad_bits: u16, suppress_video: bool, allow_run_ahead: bool) {
         // Record replay keyframe + input stream before running the frame.
         if self.replay_rec.needs_keyframe() {
@@ -796,10 +1028,14 @@ impl EmulatorSession {
             && (self.active_speed - 1.0).abs() < 0.05
             && matches!(self.core_id, CoreId::Nestopia | CoreId::Gambatte);
 
+        // Apply RetroArch handler=1 RAM cheats every frame when any are enabled (zero overhead when idle).
+        self.apply_retro_cheats_if_enabled();
+
         if use_run_ahead {
             // Frame N (canonical state — suppress both video & audio so N+1 supplies A/V)
             self.core.run_frame(joypad_bits, true, true);
             if let Some(canonical) = self.core.serialize() {
+                self.apply_retro_cheats_if_enabled();
                 // Speculative Frame N+1 for display/audio (1 frame lower latency!)
                 self.core.run_frame(joypad_bits, false, false);
                 // Restore canonical Frame N so next tick advances cleanly without drift.
@@ -849,6 +1085,7 @@ impl EmulatorSession {
                     finished = true;
                     break;
                 };
+                self.apply_retro_cheats_if_enabled();
                 let is_last = s + 1 == steps;
                 self.core.run_frame(inp, !is_last, false);
                 ran += 1;
@@ -941,6 +1178,7 @@ impl EmulatorSession {
         self.wsola.reset();
         // Run one silent/visible frame with zero input so screen & layers immediately reflect restored state.
         self.core.clear_audio();
+        self.apply_retro_cheats_if_enabled();
         self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         true
@@ -975,6 +1213,7 @@ impl EmulatorSession {
         // Silently advance to exact start of the highlight window.
         for _ in 0..skip_inside {
             if let Some(inp) = pb.next_input() {
+                self.apply_retro_cheats_if_enabled();
                 self.core.run_frame(inp, true, true);
             }
         }
@@ -1044,6 +1283,7 @@ impl EmulatorSession {
         self.pacer.reset();
         self.wsola.reset();
         self.core.clear_audio();
+        self.apply_retro_cheats_if_enabled();
         self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         Ok(())
@@ -1546,11 +1786,7 @@ mod tests {
     #[test]
     fn cheat_toggle_clears_recorded_replay_history() {
         let mut cheats = CheatSet::default();
-        cheats.entries.push(crate::cheats::CheatEntry {
-            desc: "Infinite Lives".to_string(),
-            code: "SXIOPO".to_string(),
-            enabled: false,
-        });
+        cheats.entries.push(CheatEntry::new_emulator("Infinite Lives", "SXIOPO", false));
         let mut replay_rec = ReplayRecorder::default();
         replay_rec.start_segment(0, &[1, 2, 3, 4]);
         for _ in 0..90 {
@@ -1564,6 +1800,42 @@ mod tests {
             replay_rec.build_playback(60, 0.5).is_none(),
             "replay recorder must be invalidated after toggling a cheat"
         );
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    #[test]
+    fn bundled_cheat_lookup_ignores_other_games_files() {
+        let dir = std::env::temp_dir().join(format!("rag-bundled-cht-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = "cheats = 1\ncheat0_desc = \"Mario Lives\"\ncheat0_code = \"SXIOPO\"\ncheat0_enable = true\n";
+        std::fs::write(dir.join("Mario.cht"), sample).unwrap();
+
+        // Unrelated game must NOT pick up Mario.cht.
+        assert!(
+            load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", false).is_none(),
+            "unrelated game must not bind another game's .cht file"
+        );
+        assert!(
+            load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", true).is_none(),
+            "even with generic fallback enabled, another game's .cht must not match"
+        );
+
+        // Exact/case-insensitive match binds cleanly with entries forced OFF.
+        let matched = load_matching_bundled_cheat_from_dir(&dir, "mario.cht", false)
+            .expect("case-insensitive stem match must load");
+        assert_eq!(matched.source, CheatSourceMeta::Bundled);
+        assert_eq!(matched.entries.len(), 1);
+        assert!(!matched.entries[0].enabled);
+
+        // Explicit `cheats.cht` matches only when generic fallback is allowed (`/run/content/cheats`).
+        std::fs::write(dir.join("cheats.cht"), sample).unwrap();
+        assert!(load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", false).is_none());
+        let generic = load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", true)
+            .expect("explicit cheats.cht must load inside /run/content/cheats");
+        assert_eq!(generic.source, CheatSourceMeta::Bundled);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_os = "emscripten"))]

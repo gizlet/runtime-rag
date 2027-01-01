@@ -35,6 +35,8 @@ unsquashfs -q -no-xattrs -d "$rootfs" "$sqfs"
 [ -d "$rootfs/lib" ] && [ ! -L "$rootfs/lib" ] || fail "/lib must be a real directory"
 [ -x "$rootfs/bin/launch" ] || fail "missing bin/launch in runtime.sqfs"
 [ -x "$rootfs/usr/bin/rag" ] || fail "missing usr/bin/rag in runtime.sqfs"
+[ -s "$rootfs/usr/share/rag/cheats.ragdb" ] || fail "missing or empty usr/share/rag/cheats.ragdb in runtime.sqfs"
+[ -s "$rootfs/usr/share/doc/libretro-database/copyright" ] || fail "missing usr/share/doc/libretro-database/copyright in runtime.sqfs"
 readelf -h "$rootfs/bin/launch" | grep -q 'Machine:.*AArch64' || fail "bin/launch not AArch64"
 if readelf -l "$rootfs/bin/launch" | grep -q 'INTERP'; then
     fail "bin/launch must be static"

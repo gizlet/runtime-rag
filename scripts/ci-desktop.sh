@@ -22,6 +22,15 @@ print(m.group(1))
 # Run workspace unit tests on host first.
 cargo test --workspace --locked
 
+# Build shared offline cheat database once for all desktop targets.
+cheats_stage="build/desktop-cheats"
+mkdir -p "$cheats_stage"
+"$python" scripts/build_cheats_db.py \
+    --lock runtime/cheats.lock.json \
+    --cache-dir .cache/sources \
+    --out-db "$cheats_stage/cheats.ragdb" \
+    --out-license "$cheats_stage/libretro-database-CC-BY-SA-4.0.txt"
+
 mkdir -p dist/desktop
 host_os=$(uname -s)
 host_arch=$(uname -m)
@@ -30,7 +39,7 @@ for target in "$@"; do
     echo "=== Building desktop target: $target ==="
     stage="build/desktop-stage/$target"
     rm -rf "$stage"
-    mkdir -p "$stage/cores" "$stage/info" "$stage/licenses" "$stage/system"
+    mkdir -p "$stage/cores" "$stage/info" "$stage/licenses" "$stage/system" "$stage/data"
 
     "$python" cores/build_cores.py \
         --out "$stage/cores" \
@@ -38,6 +47,8 @@ for target in "$@"; do
         --system-dir "$stage/system" \
         --target "$target"
     cp cores/info/*.info "$stage/info/"
+    cp "$cheats_stage/cheats.ragdb" "$stage/data/cheats.ragdb"
+    cp "$cheats_stage/libretro-database-CC-BY-SA-4.0.txt" "$stage/licenses/libretro-database-CC-BY-SA-4.0.txt"
     cp LICENSE README.md "$stage/"
     cp LICENSE "$stage/licenses/rag-MIT.txt"
 
@@ -68,11 +79,15 @@ if rl_lic.is_file():
     shutil.copy2(rl_lic, lic / "raylib-ZLIB.txt")
 
 lock = json.loads(pathlib.Path("cores/cores.lock.json").read_text(encoding="utf-8"))
+cheats_lock = json.loads(pathlib.Path("runtime/cheats.lock.json").read_text(encoding="utf-8"))
 core_rows = []
 for entry in lock.get("cores", []) + lock.get("bundled_deps", []):
     core_rows.append(
         f"| {entry['name']} ({entry['version']}) | {entry['license']} | `{entry['sha256']}` |"
     )
+core_rows.append(
+    f"| {cheats_lock['name']} ({cheats_lock['version']}, `data/cheats.ragdb`) | {cheats_lock['license']} | `{cheats_lock['sha256']}` |"
+)
 lic_files = sorted(p.name for p in lic.iterdir() if p.is_file())
 lic_bullets = "\n".join(f"- `licenses/{name}`" for name in lic_files)
 
@@ -134,6 +149,8 @@ PY
         "$python" tests/make_roms.py "$smoke_dir/roms"
         RAG_CORES_DIR="$stage/cores" RAG_SMOKE_DIR="$smoke_dir" \
             cargo test --locked --test display_mode -- --ignored
+        RAG_CORES_DIR="$stage/cores" RAG_SMOKE_DIR="$smoke_dir" RAG_CHEATS_DB="$stage/data/cheats.ragdb" \
+            cargo test --locked --test cheats_db -- --ignored
         for pair in \
             "nestopia:test.nes" \
             "gambatte:test.gb" \
