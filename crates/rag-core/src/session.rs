@@ -202,17 +202,55 @@ fn load_bundled_cheats(rom_path: &Path, rom_stem: &str) -> Option<CheatSet> {
     }
     let content_cheats = PathBuf::from("/run/content/cheats");
     if !dirs.iter().any(|d| d == &content_cheats) {
-        dirs.push(content_cheats);
+        dirs.push(content_cheats.clone());
     }
 
     let exact_name = format!("{rom_stem}.cht");
     for dir in dirs {
-        if !dir.is_dir() {
-            continue;
+        let allow_generic_name = dir == content_cheats;
+        if let Some(cs) = load_matching_bundled_cheat_from_dir(&dir, &exact_name, allow_generic_name) {
+            return Some(cs);
         }
-        let exact = dir.join(&exact_name);
-        if exact.is_file() {
-            if let Some(mut cs) = CheatSet::load_file(&exact) {
+    }
+    None
+}
+
+fn load_matching_bundled_cheat_from_dir(
+    dir: &Path,
+    exact_name: &str,
+    allow_generic_name: bool,
+) -> Option<CheatSet> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let exact = dir.join(exact_name);
+    if exact.is_file() {
+        if let Some(mut cs) = CheatSet::load_file(&exact) {
+            for e in &mut cs.entries {
+                e.enabled = false;
+            }
+            cs.source = CheatSourceMeta::Bundled;
+            return Some(cs);
+        }
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    entries.sort();
+
+    // Case-insensitive `<rom_stem>.cht` match (never pick another game's `.cht`).
+    for cand in &entries {
+        if cand
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(exact_name))
+        {
+            if let Some(mut cs) = CheatSet::load_file(cand) {
                 for e in &mut cs.entries {
                     e.enabled = false;
                 }
@@ -220,27 +258,23 @@ fn load_bundled_cheats(rom_path: &Path, rom_stem: &str) -> Option<CheatSet> {
                 return Some(cs);
             }
         }
-        let mut chts: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("cht"))
-            })
-            .collect();
-        chts.sort();
-        for cand in chts {
-            if let Some(mut cs) = CheatSet::load_file(&cand) {
-                for e in &mut cs.entries {
-                    e.enabled = false;
+    }
+
+    // Only inside single-cartridge `/run/content/cheats/`, also accept explicit `cheats.cht`.
+    if allow_generic_name {
+        for cand in &entries {
+            if cand
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("cheats.cht"))
+            {
+                if let Some(mut cs) = CheatSet::load_file(cand) {
+                    for e in &mut cs.entries {
+                        e.enabled = false;
+                    }
+                    cs.source = CheatSourceMeta::Bundled;
+                    return Some(cs);
                 }
-                cs.source = CheatSourceMeta::Bundled;
-                return Some(cs);
             }
         }
     }
@@ -1773,6 +1807,42 @@ mod tests {
             replay_rec.build_playback(60, 0.5).is_none(),
             "replay recorder must be invalidated after toggling a cheat"
         );
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    #[test]
+    fn bundled_cheat_lookup_ignores_other_games_files() {
+        let dir = std::env::temp_dir().join(format!("rag-bundled-cht-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = "cheats = 1\ncheat0_desc = \"Mario Lives\"\ncheat0_code = \"SXIOPO\"\ncheat0_enable = true\n";
+        std::fs::write(dir.join("Mario.cht"), sample).unwrap();
+
+        // Unrelated game must NOT pick up Mario.cht.
+        assert!(
+            load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", false).is_none(),
+            "unrelated game must not bind another game's .cht file"
+        );
+        assert!(
+            load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", true).is_none(),
+            "even with generic fallback enabled, another game's .cht must not match"
+        );
+
+        // Exact/case-insensitive match binds cleanly with entries forced OFF.
+        let matched = load_matching_bundled_cheat_from_dir(&dir, "mario.cht", false)
+            .expect("case-insensitive stem match must load");
+        assert_eq!(matched.source, CheatSourceMeta::Bundled);
+        assert_eq!(matched.entries.len(), 1);
+        assert!(!matched.entries[0].enabled);
+
+        // Explicit `cheats.cht` matches only when generic fallback is allowed (`/run/content/cheats`).
+        std::fs::write(dir.join("cheats.cht"), sample).unwrap();
+        assert!(load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", false).is_none());
+        let generic = load_matching_bundled_cheat_from_dir(&dir, "Zelda.cht", true)
+            .expect("explicit cheats.cht must load inside /run/content/cheats");
+        assert_eq!(generic.source, CheatSourceMeta::Bundled);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_os = "emscripten"))]

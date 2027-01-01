@@ -685,4 +685,27 @@ cheat2_enable = false
 
         assert!(CheatSet::parse_manual_input("Bad", "SXIOPO", false, true, true).is_err());
     }
+
+    #[test]
+    fn leading_zero_numeric_fields_parse_as_decimal_matching_compiler() {
+        let src = r#"
+cheats = 1
+cheat0_desc = "Padded Decimal Fields"
+cheat0_handler = 1
+cheat0_address = 000010
+cheat0_value = "000025"
+cheat0_repeat_count = 002
+cheat0_repeat_add_to_address = 000010
+cheat0_repeat_add_to_value = -00010
+cheat0_enable = true
+"#;
+        let cs = CheatSet::parse(src);
+        assert_eq!(cs.entries.len(), 1);
+        let e = &cs.entries[0];
+        assert_eq!(e.address, 10);
+        assert_eq!(e.value, 25);
+        assert_eq!(e.repeat_count, 2);
+        assert_eq!(e.repeat_add_to_address, 10);
+        assert_eq!(e.repeat_add_to_value, -10);
+    }
 }

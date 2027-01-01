@@ -275,13 +275,18 @@ def parse_int_auto(val: str, default: int = 0) -> int:
     s = unquote(val).strip()
     if not s:
         return default
+    sign = 1
+    body = s
+    if body[0] in ("+", "-"):
+        if body[0] == "-":
+            sign = -1
+        body = body[1:]
     try:
-        return int(s, 0)
+        if body.lower().startswith("0x"):
+            return sign * int(body[2:], 16)
+        return sign * int(body, 10)
     except ValueError:
-        try:
-            return int(s, 16)
-        except ValueError:
-            return default
+        return default
 
 
 def parse_bool(val: str) -> bool:
