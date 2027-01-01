@@ -977,6 +977,14 @@ impl EmulatorSession {
         }
     }
 
+    /// Apply enabled RetroArch `handler=1` RAM cheats before advancing the core by one frame.
+    #[inline]
+    fn apply_retro_cheats_if_enabled(&mut self) {
+        if self.cheats.has_enabled_retro_cheats() {
+            let _ = self.core.apply_retro_cheats(&self.cheats);
+        }
+    }
+
     fn step_live_frame(&mut self, joypad_bits: u16, suppress_video: bool, allow_run_ahead: bool) {
         // Record replay keyframe + input stream before running the frame.
         if self.replay_rec.needs_keyframe() {
@@ -994,18 +1002,13 @@ impl EmulatorSession {
             && matches!(self.core_id, CoreId::Nestopia | CoreId::Gambatte);
 
         // Apply RetroArch handler=1 RAM cheats every frame when any are enabled (zero overhead when idle).
-        let apply_ram_cheats = self.cheats.has_enabled_retro_cheats();
-        if apply_ram_cheats {
-            let _ = self.core.apply_retro_cheats(&self.cheats);
-        }
+        self.apply_retro_cheats_if_enabled();
 
         if use_run_ahead {
             // Frame N (canonical state — suppress both video & audio so N+1 supplies A/V)
             self.core.run_frame(joypad_bits, true, true);
             if let Some(canonical) = self.core.serialize() {
-                if apply_ram_cheats {
-                    let _ = self.core.apply_retro_cheats(&self.cheats);
-                }
+                self.apply_retro_cheats_if_enabled();
                 // Speculative Frame N+1 for display/audio (1 frame lower latency!)
                 self.core.run_frame(joypad_bits, false, false);
                 // Restore canonical Frame N so next tick advances cleanly without drift.
@@ -1055,6 +1058,7 @@ impl EmulatorSession {
                     finished = true;
                     break;
                 };
+                self.apply_retro_cheats_if_enabled();
                 let is_last = s + 1 == steps;
                 self.core.run_frame(inp, !is_last, false);
                 ran += 1;
@@ -1147,6 +1151,7 @@ impl EmulatorSession {
         self.wsola.reset();
         // Run one silent/visible frame with zero input so screen & layers immediately reflect restored state.
         self.core.clear_audio();
+        self.apply_retro_cheats_if_enabled();
         self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         true
@@ -1181,6 +1186,7 @@ impl EmulatorSession {
         // Silently advance to exact start of the highlight window.
         for _ in 0..skip_inside {
             if let Some(inp) = pb.next_input() {
+                self.apply_retro_cheats_if_enabled();
                 self.core.run_frame(inp, true, true);
             }
         }
@@ -1250,6 +1256,7 @@ impl EmulatorSession {
         self.pacer.reset();
         self.wsola.reset();
         self.core.clear_audio();
+        self.apply_retro_cheats_if_enabled();
         self.core.run_frame(0, false, false);
         self.collect_av(1.0);
         Ok(())

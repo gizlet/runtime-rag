@@ -39,6 +39,23 @@ CHEAT_DEVICE_TAG_RE = re.compile(
 PAREN_TAG_RE = re.compile(r"\(([^)]+)\)")
 BRACKET_TAG_RE = re.compile(r"\[[^\]]*\]")
 NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+REV_TAG_RE = re.compile(
+    r"^(?:rev\s*[a-z0-9.]+|v\d+(?:\.\d+)+|prg\s*\d+|beta(?:\s*[a-z0-9.]+)?|"
+    r"proto(?:type)?(?:\s*[a-z0-9.]+)?|demo(?:\s*[a-z0-9.]+)?|sample(?:\s*[a-z0-9.]+)?|"
+    r"earlier|later|alt(?:\s*[a-z0-9.]+)?)$",
+    re.IGNORECASE,
+)
+
+GOODTOOLS_REGIONS: dict[str, tuple[str, ...]] = {
+    "u": ("USA",),
+    "j": ("Japan",),
+    "e": ("Europe",),
+    "w": ("World",),
+    "ue": ("USA", "Europe"),
+    "ju": ("Japan", "USA"),
+    "je": ("Japan", "Europe"),
+    "jue": ("Japan", "USA", "Europe"),
+}
 
 KNOWN_REGIONS = (
     "USA",
@@ -131,9 +148,84 @@ def extract_regions(name: str) -> tuple[str, set[str]]:
                     if reg not in seen:
                         seen.add(reg)
                         found.append(reg)
+        if not matched_any:
+            gt = GOODTOOLS_REGIONS.get(tag.strip().lower())
+            if gt:
+                matched_any = True
+                for reg in gt:
+                    if reg not in seen:
+                        seen.add(reg)
+                        found.append(reg)
         if matched_any:
             break
     return (", ".join(found), seen)
+
+
+def extract_revisions(name: str) -> frozenset[str]:
+    revs: set[str] = set()
+    for tag in PAREN_TAG_RE.findall(name):
+        norm = re.sub(r"\s+", " ", tag.strip()).lower()
+        if REV_TAG_RE.match(norm):
+            norm = re.sub(r"^prototype\b", "proto", norm)
+            revs.add(norm)
+    return frozenset(revs)
+
+
+def link_pack_to_dat(
+    title: str,
+    exact_dat: dict[str, tuple[set[int], set[str]]],
+    title_dat: dict[str, list[tuple[set[str], frozenset[str], list[int], list[str]]]],
+) -> tuple[list[int], list[str]]:
+    """Link a cheat pack title to compatible DAT CRCs/serials without cross-region or cross-revision guesses."""
+    crc_set: set[int] = set()
+    serial_set: set[str] = set()
+
+    stripped = strip_device_tags(title).lower()
+    if stripped in exact_dat:
+        crc_set.update(exact_dat[stripped][0])
+        serial_set.update(exact_dat[stripped][1])
+        return (sorted(crc_set)[:255], sorted(serial_set)[:255])
+
+    nt = normalize_title(title)
+    candidates = title_dat.get(nt, [])
+    if not candidates:
+        return ([], [])
+
+    _, pack_regions = extract_regions(title)
+    pack_revs = extract_revisions(title)
+
+    # Preserve revision/build distinctions strictly (e.g. Rev 1 != base != Beta/Proto).
+    rev_matched = [c for c in candidates if c[1] == pack_revs]
+    if not rev_matched:
+        return ([], [])
+
+    # Never fall back to incompatible regions; leave unmatched packs for manual/fuzzy selection.
+    if pack_regions:
+        if "World" in pack_regions:
+            matched = [c for c in rev_matched if "World" in c[0]]
+        else:
+            matched = [
+                c
+                for c in rev_matched
+                if c[0] and ("World" in c[0] or bool(pack_regions & c[0]))
+            ]
+    else:
+        # Regionless pack: only link when all revision-matched candidates agree on a region
+        # (or carry no region tags), never across disjoint regional ROM variants.
+        non_empty = [c[0] for c in rev_matched if c[0] and "World" not in c[0]]
+        if not non_empty:
+            matched = rev_matched
+        else:
+            common = set(non_empty[0])
+            for rset in non_empty[1:]:
+                common &= rset
+            matched = rev_matched if common else []
+
+    for _, _, c_crcs, c_sers in matched:
+        crc_set.update(c_crcs)
+        serial_set.update(c_sers)
+
+    return (sorted(crc_set)[:255], sorted(serial_set)[:255])
 
 
 def normalize_serial(raw: str) -> str:
@@ -396,15 +488,16 @@ def build_db(lock: dict, archive_path: Path, out_db: Path, out_license: Path) ->
 
         # Build DAT lookup tables for this platform.
         exact_dat: dict[str, tuple[set[int], set[str]]] = defaultdict(lambda: (set(), set()))
-        title_dat: dict[str, list[tuple[set[str], list[int], list[str]]]] = defaultdict(list)
+        title_dat: dict[str, list[tuple[set[str], frozenset[str], list[int], list[str]]]] = defaultdict(list)
         for dat_name, crcs, serials in dat_by_pid.get(pid, []):
             key_exact = dat_name.lower()
             exact_dat[key_exact][0].update(crcs)
             exact_dat[key_exact][1].update(serials)
             nt = normalize_title(dat_name)
             _, rset = extract_regions(dat_name)
+            revs = extract_revisions(dat_name)
             if nt:
-                title_dat[nt].append((rset, crcs, serials))
+                title_dat[nt].append((rset, revs, crcs, serials))
 
         pool = StringPool()
         idx_buf = bytearray()
@@ -412,35 +505,9 @@ def build_db(lock: dict, archive_path: Path, out_db: Path, out_license: Path) ->
 
         for title in sorted_titles:
             cht_text, cheat_count, emu_count, retro_count = packs[title]
-            region_str, pack_regions = extract_regions(title)
+            region_str, _ = extract_regions(title)
 
-            crc_set: set[int] = set()
-            serial_set: set[str] = set()
-
-            stripped = strip_device_tags(title).lower()
-            if stripped in exact_dat:
-                crc_set.update(exact_dat[stripped][0])
-                serial_set.update(exact_dat[stripped][1])
-            else:
-                nt = normalize_title(title)
-                candidates = title_dat.get(nt, [])
-                if candidates:
-                    # Prefer candidates whose regions intersect this pack's regions (or World).
-                    matched = [
-                        c for c in candidates
-                        if not pack_regions
-                        or "World" in pack_regions
-                        or not c[0]
-                        or bool(pack_regions & c[0])
-                    ]
-                    if not matched:
-                        matched = candidates
-                    for _, c_crcs, c_sers in matched:
-                        crc_set.update(c_crcs)
-                        serial_set.update(c_sers)
-
-            crcs = sorted(crc_set)[:255]
-            serials = sorted(serial_set)[:255]
+            crcs, serials = link_pack_to_dat(title, exact_dat, title_dat)
             if crcs:
                 linked_crc_packs += 1
             if serials:

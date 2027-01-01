@@ -1329,6 +1329,34 @@ fn seek_ram_region(regions: &[RamRegion], address: usize, size: usize) -> Option
     None
 }
 
+fn extract_subbyte(byte: u8, addr_mask: u8) -> u32 {
+    let mut out = 0u32;
+    let mut out_bit = 0u32;
+    for bitpos in 0..8u8 {
+        if ((addr_mask >> bitpos) & 1) != 0 {
+            if ((byte >> bitpos) & 1) != 0 {
+                out |= 1u32 << out_bit;
+            }
+            out_bit += 1;
+        }
+    }
+    out
+}
+
+fn insert_subbyte(mut cur: u8, addr_mask: u8, val: u32) -> u8 {
+    let mut val_bit = 0u32;
+    for bitpos in 0..8u8 {
+        if ((addr_mask >> bitpos) & 1) != 0 {
+            cur &= !(1u8 << bitpos);
+            if ((val >> val_bit) & 1) != 0 {
+                cur |= 1u8 << bitpos;
+            }
+            val_bit += 1;
+        }
+    }
+    cur
+}
+
 unsafe fn apply_retro_cheats_raw(cheats: &CheatSet, regions: &[RamRegion]) -> usize {
     let total_size: usize = regions.iter().fold(0usize, |acc, r| acc.saturating_add(r.len));
     if total_size == 0 {
@@ -1362,6 +1390,11 @@ unsafe fn apply_retro_cheats_raw(cheats: &CheatSet, regions: &[RamRegion]) -> us
             continue;
         };
 
+        let mut addr_mask = entry.address_bit_position;
+        if bits < 8 && addr_mask == 0 {
+            addr_mask = mask as u8;
+        }
+
         let curr_val: u32 = match bytes_per_item {
             2 => {
                 let b0 = unsafe { *base.add(rel) } as u32;
@@ -1379,7 +1412,14 @@ unsafe fn apply_retro_cheats_raw(cheats: &CheatSet, regions: &[RamRegion]) -> us
                     b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
                 }
             }
-            _ => u32::from(unsafe { *base.add(rel) }),
+            _ => {
+                let raw = unsafe { *base.add(rel) };
+                if bits < 8 {
+                    extract_subbyte(raw, addr_mask)
+                } else {
+                    u32::from(raw)
+                }
+            }
         };
 
         let mut set_value = false;
@@ -1425,12 +1465,11 @@ unsafe fn apply_retro_cheats_raw(cheats: &CheatSet, regions: &[RamRegion]) -> us
         if !set_value {
             continue;
         }
+        if mask != 0 && mask != u32::MAX {
+            value_to_set &= mask;
+        }
 
         let repeats = entry.repeat_count.clamp(1, 1024);
-        let mut addr_mask = entry.address_bit_position;
-        if bits < 8 && addr_mask == 0 {
-            addr_mask = mask as u8;
-        }
 
         for _ in 0..repeats {
             let Some((wbase, wrel)) = seek_ram_region(regions, idx, bytes_per_item) else {
@@ -1469,14 +1508,8 @@ unsafe fn apply_retro_cheats_raw(cheats: &CheatSet, regions: &[RamRegion]) -> us
                 }
                 _ => {
                     if bits < 8 {
-                        let mut cur = unsafe { *wbase.add(wrel) };
-                        for bitpos in 0..8u8 {
-                            if ((addr_mask >> bitpos) & 1) != 0 {
-                                cur &= !(1u8 << bitpos);
-                                cur |= (((value_to_set >> bitpos) & 1) as u8) << bitpos;
-                            }
-                        }
-                        unsafe { *wbase.add(wrel) = cur };
+                        let cur = unsafe { *wbase.add(wrel) };
+                        unsafe { *wbase.add(wrel) = insert_subbyte(cur, addr_mask, value_to_set) };
                     } else {
                         unsafe { *wbase.add(wrel) = (value_to_set & 0xFF) as u8 };
                     }
@@ -1700,6 +1733,104 @@ cheat5_enable = true
         assert_eq!(&r1[2..4], &[0x12, 0x34], "16-bit big-endian across second region");
         assert_eq!((r0[16], r0[18], r0[20]), (10, 15, 20), "repeat stride and value delta");
         assert_eq!(r0[11], 0, "cheat4 must be skipped when cheat3 condition is false");
+    }
+
+    #[test]
+    fn retro_ram_subbyte_high_nibble_repeats_arithmetic_and_conditionals() {
+        let mut ram = vec![0u8; 16];
+        ram[0] = 0x0A; // high nibble 0x0, low nibble 0xA -> set high nibble to 9 => 0x9A
+        ram[1] = 0x00; // 4-bit repeat x3 across low nibble, high nibble, next byte low nibble
+        ram[2] = 0xB0; // next byte high nibble 0xB must be preserved => 0xB9
+        ram[4] = 0xA9; // low nibble == 9 (with non-zero high nibble 0xA)
+        ram[5] = 0x4C; // high nibble == 4 -> increase by 2 => 0x6C
+        ram[6] = 0x00; // 1-bit repeat x2 starting at bit 3 (0x08) => 0x18
+
+        let cht = r#"
+cheats = 8
+cheat0_desc = "4-bit high nibble set"
+cheat0_handler = 1
+cheat0_address = 0
+cheat0_value = 9
+cheat0_memory_search_size = 2
+cheat0_address_bit_position = 240
+cheat0_enable = true
+cheat1_desc = "4-bit consecutive repeat across nibbles and byte boundary"
+cheat1_handler = 1
+cheat1_address = 1
+cheat1_value = 9
+cheat1_memory_search_size = 2
+cheat1_address_bit_position = 15
+cheat1_repeat_count = 3
+cheat1_repeat_add_to_address = 1
+cheat1_enable = true
+cheat2_desc = "4-bit low nibble conditional EQ matches 0xA9"
+cheat2_handler = 1
+cheat2_address = 4
+cheat2_value = 9
+cheat2_memory_search_size = 2
+cheat2_address_bit_position = 15
+cheat2_cheat_type = 4
+cheat2_enable = true
+cheat3_desc = "Runs because low nibble == 9"
+cheat3_handler = 1
+cheat3_address = 8
+cheat3_value = 0x55
+cheat3_enable = true
+cheat4_desc = "4-bit high nibble conditional EQ matches 0xA9"
+cheat4_handler = 1
+cheat4_address = 4
+cheat4_value = 10
+cheat4_memory_search_size = 2
+cheat4_address_bit_position = 240
+cheat4_cheat_type = 4
+cheat4_enable = true
+cheat5_desc = "4-bit high nibble arithmetic IncreaseValue 4 + 2 = 6"
+cheat5_handler = 1
+cheat5_address = 5
+cheat5_value = 2
+cheat5_memory_search_size = 2
+cheat5_address_bit_position = 240
+cheat5_cheat_type = 2
+cheat5_enable = true
+cheat6_desc = "4-bit high nibble conditional false skips next"
+cheat6_handler = 1
+cheat6_address = 4
+cheat6_value = 9
+cheat6_memory_search_size = 2
+cheat6_address_bit_position = 240
+cheat6_cheat_type = 4
+cheat6_enable = true
+cheat7_desc = "Must be skipped"
+cheat7_handler = 1
+cheat7_address = 9
+cheat7_value = 0xEE
+cheat7_enable = true
+"#;
+        let cs = CheatSet::parse(cht);
+        apply_retro_cheats_to_slices(&cs, &mut [&mut ram]);
+        assert_eq!(ram[0], 0x9A, "high nibble must shift value into 0xF0 preserving low nibble");
+        assert_eq!(ram[1], 0x99, "4-bit repeat x2 must write 0x99 across low and high nibbles");
+        assert_eq!(ram[2], 0xB9, "3rd 4-bit repeat must wrap to next byte low nibble preserving 0xB0");
+        assert_eq!(ram[8], 0x55, "low-nibble conditional == 9 must match byte 0xA9");
+        assert_eq!(ram[5], 0x6C, "high-nibble IncreaseValue 4+2 must yield 0x6C");
+        assert_eq!(ram[9], 0x00, "high-nibble conditional == 9 must be false on byte 0xA9");
+
+        // Verify 1-bit repeat shifts normalized bit value across bit positions.
+        let cht_1bit = r#"
+cheats = 1
+cheat0_desc = "1-bit repeat x2 at bit 3"
+cheat0_handler = 1
+cheat0_address = 6
+cheat0_value = 1
+cheat0_memory_search_size = 0
+cheat0_address_bit_position = 8
+cheat0_repeat_count = 2
+cheat0_repeat_add_to_address = 1
+cheat0_enable = true
+"#;
+        let cs1 = CheatSet::parse(cht_1bit);
+        apply_retro_cheats_to_slices(&cs1, &mut [&mut ram]);
+        assert_eq!(ram[6], 0x18, "1-bit repeat at 0x08 then 0x10 must write 0x18");
     }
 
     #[test]

@@ -198,9 +198,51 @@ fn real_cores_auto_match_cheats_db_and_apply_dual_engine_ram_and_emu_cheats() {
         "handler=1 RAM cheat must write 90 into Nestopia system RAM[0x10]"
     );
 
+    // Replay regression: enable a per-frame RAM increment rule at 0x11, record 75 frames
+    // (> 1s highlight window so both `skip_inside` and `step_replay_tick` execute),
+    // verify replay preserves the RAM cheat across skip-ahead, playback, and takeover.
+    let mut inc_entry = CheatEntry::new_retro("RAM Inc 0x11", 17, 1, 3, true);
+    inc_entry.cheat_type = rag_core::CheatOp::IncreaseValue;
+    nes_sess.add_cheat(inc_entry);
+    let baseline = nes_sess.core.read_system_ram_byte(17).unwrap();
+    let dt = 1.0 / f64::from(nes_sess.fps());
+    for _ in 0..75 {
+        nes_sess.step_display_tick(dt, 0, 1.0);
+    }
+    assert_eq!(
+        nes_sess.core.read_system_ram_byte(17),
+        Some(baseline + 75),
+        "75 live frames with IncreaseValue(+1) must advance RAM[0x11] by 75"
+    );
+    assert!(
+        nes_sess.start_highlight_replay(1, 1.0),
+        "highlight replay must start after 75 recorded frames"
+    );
+    let after_skip = nes_sess.core.read_system_ram_byte(17).unwrap();
+    assert_eq!(
+        after_skip,
+        baseline + 15,
+        "start_highlight_replay skip-ahead (15 frames) must apply enabled RAM cheats"
+    );
+    for _ in 0..10 {
+        nes_sess.step_display_tick(dt, 0, 1.0);
+    }
+    assert_eq!(
+        nes_sess.core.read_system_ram_byte(17),
+        Some(after_skip + 10),
+        "step_replay_tick must apply enabled RAM cheats every frame"
+    );
+    nes_sess.takeover_replay();
+    nes_sess.step_display_tick(dt, 0, 1.0);
+    assert_eq!(
+        nes_sess.core.read_system_ram_byte(17),
+        Some(after_skip + 11),
+        "takeover_replay must continue smoothly from replay RAM state"
+    );
+
     // Add a custom cheat and then Disable All via CheatMsg.
     nes_sess.add_cheat(CheatEntry::new_emulator("My Custom", "APZLGK", true));
-    assert_eq!(nes_sess.cheats.enabled_count(), 3);
+    assert_eq!(nes_sess.cheats.enabled_count(), 4);
     apply_overlay_msg_with_cheats(
         OverlayMsg::Cheat(CheatMsg::DisableAll),
         &mut nes_sess,
@@ -212,7 +254,7 @@ fn real_cores_auto_match_cheats_db_and_apply_dual_engine_ram_and_emu_cheats() {
     assert_eq!(nes_sess.cheats.enabled_count(), 0);
     drop(nes_sess);
 
-    // Reopen session and confirm `/save/cheats/<stem>.cht` restores all 3 entries (including custom flag).
+    // Reopen session and confirm `/save/cheats/<stem>.cht` restores all 4 entries (including custom flag).
     let nes_reloaded = load_rom_file(&nes_rom_path, Some(CoreId::Nestopia)).unwrap();
     let nes_sess2 = EmulatorSession::open_dynamic(
         CoreId::Nestopia,
@@ -224,8 +266,8 @@ fn real_cores_auto_match_cheats_db_and_apply_dual_engine_ram_and_emu_cheats() {
         Some(DisplayModeId::SharpPixel),
     )
     .unwrap();
-    assert_eq!(nes_sess2.cheats.entries.len(), 3);
-    assert!(nes_sess2.cheats.entries[2].custom);
+    assert_eq!(nes_sess2.cheats.entries.len(), 4);
+    assert!(nes_sess2.cheats.entries[3].custom);
     drop(nes_sess2);
 
     // 3) Run Stella2014 (handler=0 NOT implemented, handler=1 RAM engine works out of the box!).
